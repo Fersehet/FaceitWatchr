@@ -227,6 +227,13 @@ async function openOverlay(id) {
 // ---------- Live-Status ----------
 
 // Fehler vom Server sind Schlüssel für die Übersetzung, bei Bedarf mit einem Wert dahinter: "errFaceitApi|500"
+/** ISO-Zeit als Wert für <input type="datetime-local"> (Ortszeit, auf die Minute) */
+function localInput(iso) {
+  const d = new Date(iso);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 function errText(message) {
   const [key, n] = String(message).split('|');
   return t(key, { n });
@@ -252,6 +259,7 @@ function renderStatus() {
   if (season) setText($('seasonInfo'), 'season', { w: season.wins, l: season.losses, m: season.matches, r: season.winRate });
   else setText($('seasonInfo'), state?.seasonStart ? '' : 'seasonNone');
   const s = state?.session;
+  if (document.activeElement !== $('sessionStart')) $('sessionStart').value = s ? localInput(s.startedAt) : '';
   setText($('sessionInfo'), s && 'session', s && { t: new Date(s.startedAt).toLocaleString(locale()), w: s.wins, l: s.losses, e: `${s.eloChange >= 0 ? '+' : ''}${s.eloChange}` });
   renderRecentElo();
 }
@@ -474,6 +482,16 @@ async function init() {
   });
   $('refresh').addEventListener('click', async () => {
     state = await busy(api('POST', '/api/refresh'));
+    renderStatus();
+    drawPreview();
+  });
+  $('sessionStart').addEventListener('change', async (e) => {
+    if (!e.target.value) return renderStatus();
+    try {
+      state = await busy(api('PUT', '/api/session/start', { start: new Date(e.target.value).toISOString() }));
+    } catch (err) {
+      alert(errText(err.message));
+    }
     renderStatus();
     drawPreview();
   });
