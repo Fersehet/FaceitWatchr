@@ -206,6 +206,9 @@ html[lang='de'] .tabs fw-l[lang='de'], html[lang='en'] .tabs fw-l[lang='en'], ht
 body { display: flex; flex-direction: column; height: 100vh; }
 body > main { flex: 1; height: auto; min-height: 0; }
 .stats-view { flex: 1; min-height: 0; overflow-y: auto; width: 100%; }
+/* Scrollen bleibt möglich, die Leiste am Rand wird nicht gezeigt */
+.stats-view { scrollbar-width: none; -ms-overflow-style: none; }
+.stats-view::-webkit-scrollbar { display: none; }
 @media (max-width: 900px) { body { height: auto; } }
 [hidden] { display: none !important; }
 
