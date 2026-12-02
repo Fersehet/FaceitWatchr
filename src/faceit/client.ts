@@ -19,6 +19,9 @@ export class FaceitClient implements StatsSource {
 
   constructor(private readonly apiKey: string) {}
 
+  /** Matches, deren Stats Faceit nicht lieferte (nur damit der Fehler nicht bei jedem Abruf neu im Log steht) */
+  private readonly statsFailed = new Set<string>();
+
   private async get<T>(path: string): Promise<T> {
     const res = await fetch(BASE_URL + path, {
       headers: { Authorization: `Bearer ${this.apiKey}`, Accept: 'application/json' },
@@ -139,7 +142,21 @@ export class FaceitClient implements StatsSource {
     const items = (history.items ?? []).filter((m: any) => isFinished(m)).slice(0, count);
     for (const m of items) {
       if (isKnown(m.match_id)) continue;
-      const stats = await this.get<any>(`/matches/${m.match_id}/stats`);
+      let stats: any;
+      try {
+        stats = await this.get<any>(`/matches/${m.match_id}/stats`);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        // Falscher Schlüssel oder Abruf-Limit betreffen alle Matches: abbrechen. Alles andere (z. B. 404, weil Faceit für dieses
+        // Match keine Stats hat oder noch nicht hat) betrifft nur dieses eine Match und darf die übrigen nicht blockieren.
+        if (message === 'errApiKey' || message === 'errRateLimit') throw err;
+        if (!this.statsFailed.has(m.match_id)) {
+          this.statsFailed.add(m.match_id);
+          console.error(`Stats von Match ${m.match_id} nicht verfügbar (${message}), wird übersprungen und später erneut versucht`);
+        }
+        continue;
+      }
+      this.statsFailed.delete(m.match_id);
       const round = stats.rounds?.[0];
       const players = (round?.teams ?? []).flatMap((t: any) => t.players ?? []);
       const me = players.find((p: any) => p.player_id === playerId);
