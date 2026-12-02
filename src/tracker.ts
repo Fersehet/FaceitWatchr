@@ -12,6 +12,8 @@ export interface Session {
   startElo: number;
   startMatches: number;
   startWins: number;
+  /** Von Hand gesetzt: läuft nicht nach 12 Stunden ab, sondern bis „Session neu starten“ */
+  custom?: boolean;
 }
 
 export interface SessionStats {
@@ -218,6 +220,33 @@ export class Tracker extends EventEmitter {
     this.emit('state', this.state);
   }
 
+  /**
+   * Session von Hand auf einen Zeitpunkt in der Vergangenheit setzen (z. B. wenn der Abend schon läuft).
+   * Die Start-Elo ist die Elo vor dem ältesten Match seit dann; ohne Elo bei Faceit-Matches dient die Summe der Änderungen.
+   */
+  setSessionStart(startedAt: string) {
+    const player = this.state.player;
+    if (!player) throw new Error('Noch kein Spieler geladen');
+    const at = Date.parse(startedAt);
+    if (Number.isNaN(at) || at > Date.now()) throw new Error('errSessionStart');
+    const iso = new Date(at).toISOString();
+    const played = this.sessionMatches(player.playerId, iso, 5000).sort((a, b) => a.finishedAt.localeCompare(b.finishedAt));
+    const ranked = played.filter(isRanked);
+    const oldest = ranked[0];
+    const startElo =
+      oldest?.eloBefore != null ? oldest.eloBefore : player.elo - ranked.reduce((sum, m) => sum + (m.eloChange ?? 0), 0);
+    this.saveSession({
+      playerId: player.playerId,
+      startedAt: iso,
+      startElo,
+      startMatches: Math.max(0, player.matches - played.length),
+      startWins: player.wins - played.filter((m) => m.result === 'W').length,
+      custom: true,
+    });
+    this.state.session = this.sessionStats(player);
+    this.emit('state', this.state);
+  }
+
   async poll() {
     if (!this.state.nickname && !this.source.demo) {
       this.state.error = 'errNoNickname';
@@ -246,7 +275,7 @@ export class Tracker extends EventEmitter {
 
   private sessionStats(player: PlayerSnapshot): SessionStats {
     let session = this.loadSession();
-    const expired = session && Date.now() - Date.parse(session.startedAt) > SESSION_MAX_AGE_MS;
+    const expired = session && !session.custom && Date.now() - Date.parse(session.startedAt) > SESSION_MAX_AGE_MS;
     // Weniger Matches als beim Start (z. B. Demo-Neustart oder anderer Spieler) = neue Session
     if (!session || expired || session.playerId !== player.playerId || player.matches < session.startMatches) {
       session = this.newSession(player);

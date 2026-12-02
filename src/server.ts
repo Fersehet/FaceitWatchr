@@ -176,6 +176,15 @@ app.post('/api/session/reset', (_req, res) => {
   res.json(tracker.state);
 });
 
+app.put('/api/session/start', (req, res) => {
+  try {
+    tracker.setSessionStart(String(req.body?.start ?? ''));
+    res.json(tracker.state);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'errSessionStart' });
+  }
+});
+
 app.post('/api/refresh', async (_req, res) => {
   await tracker.poll();
   res.json(tracker.state);
