@@ -108,8 +108,11 @@ export interface LiveState {
   updatedAt: string | null;
 }
 
-/** Eine Session gilt als beendet, wenn sie älter als 12 Stunden ist (z. B. am nächsten Tag). */
-const SESSION_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+/** Beginn des heutigen Tages um 0 Uhr in der Zeitzone des Servers (im Docker-Container mit TZ einstellbar). */
+const startOfToday = () => new Date().setHours(0, 0, 0, 0);
+
+/** Wurde in den letzten 2 Stunden ein Match aufgezeichnet, wartet der Reset um 0 Uhr (wer über Mitternacht spielt, behält die Session). */
+const IDLE_BEFORE_RESET_MS = 2 * 60 * 60 * 1000;
 
 /** So viele Abrufe wird auf die Elo-Änderung eines neuen Matches gewartet. */
 const ELO_WAIT_POLLS = 3;
@@ -275,7 +278,13 @@ export class Tracker extends EventEmitter {
 
   private sessionStats(player: PlayerSnapshot): SessionStats {
     let session = this.loadSession();
-    const expired = session && !session.custom && Date.now() - Date.parse(session.startedAt) > SESSION_MAX_AGE_MS;
+    // Eine automatische Session endet um 0 Uhr, sobald 2 Stunden lang kein Match aufgezeichnet wurde;
+    // eine von Hand gesetzte läuft bis „Session neu starten“
+    const expired =
+      session &&
+      !session.custom &&
+      Date.parse(session.startedAt) < startOfToday() &&
+      !this.sessionMatches(player.playerId, new Date(Date.now() - IDLE_BEFORE_RESET_MS).toISOString(), 1).length;
     // Weniger Matches als beim Start (z. B. Demo-Neustart oder anderer Spieler) = neue Session
     if (!session || expired || session.playerId !== player.playerId || player.matches < session.startMatches) {
       session = this.newSession(player);
