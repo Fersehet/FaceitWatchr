@@ -1,6 +1,6 @@
 // Gemeinsamer Renderer für das OBS-Overlay und die Editor-Vorschau.
 
-const LEVEL_THRESHOLDS = [0, 501, 751, 901, 1051, 1201, 1351, 1531, 1751, 2001];
+export const LEVEL_THRESHOLDS = [0, 501, 751, 901, 1051, 1201, 1351, 1531, 1751, 2001];
 const SYSTEM_FONTS = ['Arial', 'Verdana', 'Tahoma', 'Segoe UI', 'Impact'];
 
 function levelColor(level) {
@@ -86,6 +86,36 @@ function signed(n) {
   return n > 0 ? `+${n}` : String(n);
 }
 
+/** Im Standard-Layout (x 240, Schrift 14) enden die fünf Kästen genau mit dem Elo-Balken bei x 400 */
+const RECENT_W = 2.086;
+const RECENT_GAP = 0.25;
+
+/** Ein Kasten der letzten Matches: nur die Zahl ohne Vorzeichen, Sieg/Niederlage zeigt die Farbe. Ohne bekannte Elo-Änderung ein Strich. */
+function recentBox(m, style, size) {
+  const color = m.result === 'W' ? style.positiveColor : style.negativeColor;
+  const box = el('div', {
+    position: 'relative', width: `${size * RECENT_W}px`, height: `${size * 1.4}px`, borderRadius: '4px', display: 'grid', placeItems: 'center', fontWeight: 700, fontSize: `${size * 0.95}px`, lineHeight: 1,
+    background: hexToRgba(color, 0.25), color,
+  });
+  box.appendChild(el('span', {}, m.eloChange == null ? '–' : String(Math.abs(m.eloChange))));
+  // Match-MVP: kleine Krone mittig auf der oberen Kante
+  if (m.mvp) {
+    const crown = el('div', { position: 'absolute', left: '50%', top: `${-size * 0.42}px`, width: `${size * 0.8}px`, height: `${size * 0.6}px`, transform: 'translateX(-50%)', lineHeight: 0 });
+    crown.innerHTML = CROWN_SVG;
+    box.appendChild(crown);
+  }
+  return box;
+}
+
+/** Füllstand des Elo-Balkens und die beiden Zahlen darunter (wie bei Faceit: Elo bis zum Abstieg / bis zum nächsten Level) */
+function progressParts(level, elo) {
+  const idx = Math.min(level, 10) - 1;
+  const min = LEVEL_THRESHOLDS[idx];
+  const next = LEVEL_THRESHOLDS[idx + 1];
+  const pct = next ? Math.max(0, Math.min(1, (elo - min) / (next - min))) : 1;
+  return { pct, down: idx > 0 ? String(elo - min + 1) : '', up: next ? String(next - elo) : '' };
+}
+
 /** Diese Stats wechseln zwischen All-Time, Season und Session. */
 const PERIOD_WIDGETS = new Set(['seasonWinRate', 'kd', 'hsPercent', 'adr', 'matches']);
 const PERIODS = ['alltime', 'season', 'session'];
@@ -168,39 +198,53 @@ function widgetContent(widget, style, state, period = 'alltime') {
       return p ? el('div', { fontWeight: 700 }, p.nickname) : null;
     case 'level': {
       if (!p) return null;
-      return levelBadge(state?.calibration ? null : p.level, size);
+      if (state?.calibration) return levelBadge(null, size);
+      // Hülle, damit die Animation das Abzeichen beim Levelwechsel im richtigen Moment tauschen kann
+      const badge = el('div', { display: 'inline-block' });
+      badge.dataset.fw = 'level';
+      badge.dataset.size = String(size);
+      badge.dataset.level = String(p.level);
+      badge.appendChild(levelBadge(p.level, size));
+      return badge;
     }
     case 'elo': {
       if (!p) return null;
       // Während der Kalibrierung zu Season-Beginn versteckt Faceit die Elo: dann die Bilanz der Matchmaking-Matches
       const c = state?.calibration;
-      if (!c) return el('div', { fontWeight: 700 }, `${p.elo} ELO`);
+      if (!c) {
+        const text = el('div', { fontWeight: 700 }, `${p.elo} ELO`);
+        text.dataset.fw = 'elo';
+        return text;
+      }
       const wrap = el('div', { fontWeight: 700 });
       wrap.append(el('span', { color: style.positiveColor }, `${c.wins}W`), el('span', {}, '\u00a0-\u00a0'), el('span', { color: style.negativeColor }, `${c.losses}L`));
       return wrap;
     }
     case 'eloProgress': {
       if (!p) return null;
-      const idx = Math.min(p.level, 10) - 1;
-      const min = LEVEL_THRESHOLDS[idx];
-      const next = LEVEL_THRESHOLDS[idx + 1];
-      const pct = next ? Math.max(0, Math.min(1, (p.elo - min) / (next - min))) : 1;
+      const { pct, down, up } = progressParts(p.level, p.elo);
       const wrap = el('div', { width: `${size * 32}px` });
       const bar = el('div', { height: `${Math.max(4, size * 0.5)}px`, borderRadius: '99px', background: 'rgba(255,255,255,0.15)', overflow: 'hidden' });
-      bar.appendChild(el('div', { width: `${pct * 100}%`, height: '100%', background: style.accentColor }));
+      const fill = el('div', { width: `${pct * 100}%`, height: '100%', background: style.accentColor });
+      fill.dataset.fw = 'bar';
+      bar.appendChild(fill);
       wrap.appendChild(bar);
       // Links die Elo bis zum Abstieg ins Level darunter (wie bei Faceit), rechts die Elo bis zum nächsten Level
-      const down = idx > 0 ? String(p.elo - min + 1) : '';
-      const up = next ? String(next - p.elo) : '';
       const labels = el('div', { marginTop: '3px', color: style.labelColor, display: 'flex', justifyContent: 'space-between' });
-      labels.append(el('span', {}, down), el('span', {}, up));
+      const [downLabel, upLabel] = [el('span', {}, down), el('span', {}, up)];
+      downLabel.dataset.fw = 'down';
+      upLabel.dataset.fw = 'up';
+      labels.append(downLabel, upLabel);
       wrap.appendChild(labels);
       return wrap;
     }
     case 'eloToday': {
       if (!s) return null;
       const c = s.eloChange > 0 ? style.positiveColor : s.eloChange < 0 ? style.negativeColor : color;
-      return el('div', { fontWeight: 700, color: widget.color || c }, signed(s.eloChange));
+      const text = el('div', { fontWeight: 700, color: widget.color || c }, signed(s.eloChange));
+      text.dataset.fw = 'today';
+      text.dataset.fixedColor = widget.color || '';
+      return text;
     }
     case 'sessionRecord': {
       if (!s) return null;
@@ -224,29 +268,10 @@ function widgetContent(widget, style, state, period = 'alltime') {
       if (!p) return null;
       // Ältere Server liefern noch keine recentMatches: dann nur Striche
       const recent = state?.recentMatches?.length ? state.recentMatches : p.recentResults.map((result) => ({ result, eloChange: null }));
-      const row = el('div', { display: 'flex', gap: `${size * 0.25}px` });
-      // Im Standard-Layout (x 240, Schrift 14) enden die fünf Kästen genau mit dem Elo-Balken bei x 400
-      const [w, h] = [size * 2.086, size * 1.4];
-      for (const m of recent) {
-        const color = m.result === 'W' ? style.positiveColor : style.negativeColor;
-        // Nur die Zahl ohne Vorzeichen, Sieg/Niederlage zeigt die Farbe. Ohne bekannte Elo-Änderung ein Strich.
-        const text = m.eloChange == null ? '–' : String(Math.abs(m.eloChange));
-        const box = el(
-          'div',
-          {
-            position: 'relative', width: `${w}px`, height: `${h}px`, borderRadius: '4px', display: 'grid', placeItems: 'center', fontWeight: 700, fontSize: `${size * 0.95}px`, lineHeight: 1,
-            background: hexToRgba(color, 0.25), color,
-          },
-          text,
-        );
-        // Match-MVP: kleine Krone mittig auf der oberen Kante
-        if (m.mvp) {
-          const crown = el('div', { position: 'absolute', left: '50%', top: `${-size * 0.42}px`, width: `${size * 0.8}px`, height: `${size * 0.6}px`, transform: 'translateX(-50%)', lineHeight: 0 });
-          crown.innerHTML = CROWN_SVG;
-          box.appendChild(crown);
-        }
-        row.appendChild(box);
-      }
+      const row = el('div', { display: 'flex', gap: `${size * RECENT_GAP}px`, position: 'relative' });
+      for (const m of recent) row.appendChild(recentBox(m, style, size));
+      row.dataset.fw = 'recent';
+      row.dataset.slot = String(size * (RECENT_W + RECENT_GAP));
       return row;
     }
     default:
@@ -295,6 +320,160 @@ function fadeLabel(label, beforeText, index) {
 }
 
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const COUNT_DELAY_MS = 450;
+/** Eine Kurve (ease-out cubic) für Zahlen, Balken und Kästen, damit alles zusammenpasst: CSS-Wert für die Kästen, derselbe Verlauf per Rechnung für die Zahlen */
+const EASE_POINTS = [0.215, 0.61, 0.355, 1];
+const EASE_COUNT = `cubic-bezier(${EASE_POINTS.join(', ')})`;
+
+function cubicBezier(x1, y1, x2, y2) {
+  const [cx, cy] = [3 * x1, 3 * y1];
+  const [bx, by] = [3 * (x2 - x1) - cx, 3 * (y2 - y1) - cy];
+  const [ax, ay] = [1 - cx - bx, 1 - cy - by];
+  const at = (a, b, c, t) => ((a * t + b) * t + c) * t;
+  return (x) => {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    let [lo, hi, t] = [0, 1, x];
+    for (let i = 0; i < 30; i++) {
+      const v = at(ax, bx, cx, t);
+      if (Math.abs(v - x) < 1e-5) break;
+      if (v < x) lo = t;
+      else hi = t;
+      t = (lo + hi) / 2;
+    }
+    return at(ay, by, cy, t);
+  };
+}
+const easeCount = cubicBezier(...EASE_POINTS);
+
+/** Level zu einer Elo (wie bei Faceit nach den Schwellen) */
+const levelFor = (elo) => LEVEL_THRESHOLDS.reduce((level, min, i) => (elo >= min ? i + 1 : level), 1);
+
+/**
+ * Nach einem neuen Spiel läuft alles gleichzeitig (gleicher Start, gleiche Dauer, gleiche Kurve):
+ * „Elo heute“ und die Elo zählen hoch bzw. runter, der Balken füllt oder leert sich mit (bei einem Levelwechsel läuft er
+ * über die Grenze ins nächste Level weiter), und der Kasten des Spiels wächst links in die Reihe, während die älteren
+ * Kästen nach rechts rücken. Zeichnet das Overlay währenddessen neu (z. B. beim Wechsel der Stats), läuft die Animation
+ * an der gleichen Stelle weiter.
+ */
+function animateElo(container, root, style, state, force = false) {
+  cancelAnimationFrame(container.__fwRaf);
+  const p = state?.player;
+  const matches = state?.recentMatches ?? [];
+  const now = p && !state.calibration ? { elo: p.elo, level: p.level, today: state?.session?.eloChange ?? 0 } : null;
+  // Ein anderer Spieler (z. B. neuer Nickname) ist kein neues Spiel: nichts vergleichen
+  if (container.__fwPlayer !== p?.playerId) {
+    container.__fwPlayer = p?.playerId;
+    container.__fwValues = undefined;
+    container.__fwRecent = undefined;
+    container.__fwAnim = null;
+  }
+
+  let anim = container.__fwAnim;
+  const running = !!anim && performance.now() - anim.startedAt < COUNT_DELAY_MS + anim.duration;
+  // Im Editor ausgeschaltet: eine laufende Animation sofort beenden (das neu gezeichnete Overlay zeigt schon die Endwerte)
+  if (style.animateElo === false) {
+    container.__fwValues = now;
+    container.__fwRecent = matches;
+    container.__fwAnim = null;
+    return;
+  }
+  // Eine laufende Animation weiterführen, solange der Zustand derselbe ist; sonst neu entscheiden
+  if (anim && (!running || now?.elo !== anim.now?.elo || matches[0]?.matchId !== anim.matchId)) anim = null;
+  if (!anim) {
+    // Kommt mitten in einer Animation ein neuer Stand (z. B. die Elo eines Spiels erst einen Abruf später),
+    // geht es von den gerade gezeigten Werten aus weiter statt zu springen
+    const prev = running && container.__fwShown ? container.__fwShown : container.__fwValues;
+    const prevMatches = container.__fwRecent;
+    container.__fwValues = now;
+    container.__fwRecent = matches;
+    container.__fwAnim = null;
+    const enabled = force || !reducedMotion();
+    const eloChanged = !!now && !!prev && prev.elo !== now.elo;
+    // Neues Spiel = ein Match ganz vorn, das vorher nicht in der Reihe war
+    const newGame = !!matches[0]?.matchId && !!prevMatches?.length && !prevMatches.some((m) => m.matchId === matches[0].matchId);
+    if (!enabled || (!eloChanged && !newGame)) return;
+    // Etwas Zeit pro Elo-Punkt, damit kleine Änderungen nicht hetzen und große nicht ewig dauern
+    const duration = 1200 + Math.min(eloChanged ? Math.abs(now.elo - prev.elo) : 0, 60) * 15;
+    anim = { prev, now, eloChanged, newGame, prevMatches, matches, matchId: matches[0]?.matchId, duration, startedAt: performance.now() };
+    container.__fwAnim = anim;
+  }
+
+  const { prev, now: target, eloChanged, newGame, prevMatches, duration } = anim;
+  const nodes = Object.fromEntries([...root.querySelectorAll('[data-fw]')].map((n) => [n.dataset.fw, n]));
+  // Zahl im neuen Kasten zählt von 0 bis zur Elo-Änderung des Spiels
+  const newBox = newGame ? nodes.recent?.children[0] : null;
+  const newNum = newBox?.querySelector('span');
+  const newTarget = newNum && matches[0].ranked && matches[0].eloChange != null ? Math.abs(matches[0].eloChange) : null;
+
+  const draw = (t) => {
+    const k = easeCount(t);
+    if (eloChanged) {
+      const elo = Math.round(prev.elo + (target.elo - prev.elo) * k);
+      const todayNow = Math.round(prev.today + (target.today - prev.today) * k);
+      const level = t <= 0 ? prev.level : t >= 1 ? target.level : levelFor(elo);
+      const parts = progressParts(level, elo);
+      container.__fwShown = { elo, level, today: todayNow };
+      if (nodes.level && nodes.level.dataset.level !== String(level)) {
+        nodes.level.dataset.level = String(level);
+        nodes.level.replaceChildren(levelBadge(level, Number(nodes.level.dataset.size)));
+        if (t > 0 && t < 1) nodes.level.animate([{ transform: 'scale(1.35)' }, { transform: 'scale(1)' }], { duration: 420, easing: EASE_COUNT });
+      }
+      if (nodes.elo) nodes.elo.textContent = `${elo} ELO`;
+      if (nodes.today) {
+        nodes.today.textContent = signed(todayNow);
+        nodes.today.style.color = nodes.today.dataset.fixedColor || (todayNow > 0 ? style.positiveColor : todayNow < 0 ? style.negativeColor : style.textColor);
+      }
+      if (nodes.bar) nodes.bar.style.width = `${parts.pct * 100}%`;
+      if (nodes.down) nodes.down.textContent = parts.down;
+      if (nodes.up) nodes.up.textContent = parts.up;
+    }
+    if (newTarget !== null) newNum.textContent = String(Math.round(newTarget * k));
+  };
+  const progress = () => Math.max(0, Math.min(1, (performance.now() - anim.startedAt - COUNT_DELAY_MS) / duration));
+
+  // Bis zum Start den alten Stand zeigen (und bei einem Neuzeichnen mittendrin dort weitermachen)
+  draw(progress());
+
+  // Negative Verzögerung = die Animation setzt dort ein, wo sie beim Neuzeichnen gerade war
+  const timing = { duration, delay: COUNT_DELAY_MS - (performance.now() - anim.startedAt), easing: EASE_COUNT, fill: 'backwards' };
+  if (newBox) {
+    const row = nodes.recent;
+    const slot = Number(row.dataset.slot);
+    const color = matches[0].result === 'W' ? style.positiveColor : style.negativeColor;
+    newBox.animate(
+      [
+        { opacity: 0, transform: 'scale(0.4)', boxShadow: `0 0 0 0 ${hexToRgba(color, 0)}` },
+        { offset: 0.45, opacity: 1, transform: 'scale(1.1)', boxShadow: `0 0 16px 2px ${hexToRgba(color, 0.55)}` },
+        { opacity: 1, transform: 'scale(1)', boxShadow: `0 0 0 0 ${hexToRgba(color, 0)}` },
+      ],
+      timing,
+    );
+    // Die bisherigen Kästen rücken einen Platz nach rechts; der älteste rückt aus der Reihe und blendet aus
+    [...row.children].slice(1).forEach((box) => box.animate([{ transform: `translateX(${-slot}px)` }, { transform: 'translateX(0)' }], timing));
+    const count = row.children.length;
+    if (prevMatches.length >= count) {
+      // Der älteste Kasten von vorher saß auf dem letzten Platz
+      const ghost = recentBox(prevMatches[count - 1], style, slot / (RECENT_W + RECENT_GAP));
+      Object.assign(ghost.style, { position: 'absolute', left: `${slot * (count - 1)}px`, top: '0' });
+      row.appendChild(ghost);
+      const gone = ghost.animate(
+        [{ opacity: 1, transform: 'translateX(0)' }, { offset: 0.5, opacity: 0, transform: `translateX(${slot * 0.5}px)` }, { opacity: 0, transform: `translateX(${slot * 0.5}px)` }],
+        { ...timing, fill: 'both' },
+      );
+      gone.onfinish = () => ghost.remove();
+    }
+  }
+
+  // Zahlen und Balken laufen auf derselben Uhr wie die Kästen
+  const step = () => {
+    const t = progress();
+    draw(t);
+    if (t < 1) container.__fwRaf = requestAnimationFrame(step);
+  };
+  container.__fwRaf = requestAnimationFrame(step);
+}
 
 /**
  * Zeichnet ein Overlay in `container`.
@@ -356,6 +535,7 @@ export function renderOverlay(container, overlay, state, options = {}) {
   }
 
   container.replaceChildren(root);
+  animateElo(container, root, style, state, !!options.forceMotion);
   rolled
     .sort((a, b) => a.widget.x - b.widget.x)
     .forEach(({ widget, slot, label }, i) => {

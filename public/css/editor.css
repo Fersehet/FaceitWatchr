@@ -377,3 +377,7 @@ li.open .chev { transform: rotate(225deg) translate(-2px, -2px); }
 }
 @media (min-width: 1100px) and (max-width: 1500px) { .stats-view { padding-left: 180px; padding-right: 180px; } }
 @media (prefers-reduced-motion: reduce) { .rail-track i { transition: none; } }
+
+/* Vorschau beim Darüberfahren über „Animation bei neuem Spiel“ */
+.anim-preview { position: fixed; z-index: 50; display: grid; gap: 8px; padding: 12px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 14px 40px rgba(0, 0, 0, .5); pointer-events: none; }
+.anim-preview small { color: var(--muted); font: 600 11px/1 var(--f-mono); letter-spacing: .08em; text-transform: uppercase; }
