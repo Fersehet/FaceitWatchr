@@ -102,6 +102,7 @@ function recentBox(m, style, size) {
   if (m.mvp) {
     const crown = el('div', { position: 'absolute', left: '50%', top: `${-size * 0.42}px`, width: `${size * 0.8}px`, height: `${size * 0.6}px`, transform: 'translateX(-50%)', lineHeight: 0 });
     crown.innerHTML = CROWN_SVG;
+    crown.dataset.crown = '';
     box.appendChild(crown);
   }
   return box;
@@ -360,6 +361,23 @@ const levelFor = (elo) => LEVEL_THRESHOLDS.reduce((level, min, i) => (elo >= min
  * Kästen nach rechts rücken. Zeichnet das Overlay währenddessen neu (z. B. beim Wechsel der Stats), läuft die Animation
  * an der gleichen Stelle weiter.
  */
+/**
+ * Match-MVP: die Krone fällt auf den Kasten und federt einmal nach. `delay` in ms (negativ = schon mittendrin),
+ * `size` ist die Schriftgröße der Reihe, damit die Fallhöhe zur Kastengröße passt.
+ */
+function dropCrown(crown, size, delay) {
+  if (!crown?.animate) return;
+  crown.animate(
+    [
+      { opacity: 0, transform: `translate(-50%, ${-size * 1.2}px)` },
+      { offset: 0.55, opacity: 1, transform: `translate(-50%, ${size * 0.22}px)` },
+      { offset: 0.78, transform: `translate(-50%, ${-size * 0.22}px)` },
+      { transform: 'translate(-50%, 0)' },
+    ],
+    { duration: 650, delay, easing: 'cubic-bezier(.3, 0, .3, 1)', fill: 'backwards' },
+  );
+}
+
 /** Die wechselnden Stats, ihr Wert und wie er angezeigt wird */
 const STAT_FIELDS = [
   ['matches', 'matches', (v) => String(Math.round(v))],
@@ -494,6 +512,7 @@ function animateElo(container, root, style, state, force = false, period = 'allt
   if (newBox) {
     const row = nodes.recent;
     const slot = Number(row.dataset.slot);
+    dropCrown(newBox.querySelector('[data-crown]'), slot / (RECENT_W + RECENT_GAP), timing.delay + duration * 0.55);
     const color = matches[0].result === 'W' ? style.positiveColor : style.negativeColor;
     newBox.animate(
       [
@@ -535,6 +554,23 @@ const ALLTIME_KEYS = ['matches', 'winRate', 'kd', 'hsPercent', 'adr'];
  * All-Time-Werte erst, wenn sie gerade nicht zu sehen sind (die Stats-Reihe zeigt Season oder Session) oder mit einem
  * neuen Spiel (dann zählen sie mit). Wird nur All-Time gezeigt, zählen sie gleich zum neuen Wert.
  */
+/** Kästen, deren Match seit dem letzten Zeichnen Match-MVP geworden ist (Kasten war schon da, jetzt mit Krone) */
+function lateMvps(container, style, state, force) {
+  const recent = state?.recentMatches ?? [];
+  const crowned = new Set(recent.filter((m) => m.mvp && m.matchId).map((m) => m.matchId));
+  const known = container.__fwMvps;
+  const shownBefore = new Set((container.__fwRecent ?? []).map((m) => m.matchId));
+  const samePlayer = container.__fwMvpPlayer === state?.player?.playerId;
+  container.__fwMvps = crowned;
+  container.__fwMvpPlayer = state?.player?.playerId;
+  if (!known || !samePlayer || style.animateElo === false || (!force && reducedMotion())) return [];
+  const out = [];
+  recent.forEach((m, i) => {
+    if (crowned.has(m.matchId) && !known.has(m.matchId) && shownBefore.has(m.matchId)) out.push(i);
+  });
+  return out;
+}
+
 function latchAllTime(container, style, state, period) {
   const p = state?.player;
   if (!p) return state;
@@ -624,8 +660,24 @@ export function renderOverlay(container, overlay, state, options = {}) {
     root.appendChild(node);
   }
 
+  // Kommt der Match-MVP erst später (Kasten schon da), fällt die Krone trotzdem auf den Kasten statt aufzuploppen
+  const lateCrowns = lateMvps(container, style, state, !!options.forceMotion);
   container.replaceChildren(root);
   animateElo(container, root, style, state, !!options.forceMotion, period);
+  // Fällt gerade eine Krone (später gemeldeter MVP), läuft das Fallen nach einem Neuzeichnen an derselben Stelle weiter
+  const now = performance.now();
+  const recentIds = (state?.recentMatches ?? []).map((m) => m.matchId);
+  if (lateCrowns.length) container.__fwCrownDrops = lateCrowns.map((i) => ({ matchId: recentIds[i], at: now }));
+  const drops = (container.__fwCrownDrops ?? []).filter((d) => now - d.at < 650);
+  container.__fwCrownDrops = drops;
+  if (drops.length) {
+    const row = root.querySelector('[data-fw="recent"]');
+    const size = row ? Number(row.dataset.slot) / (RECENT_W + RECENT_GAP) : 0;
+    for (const d of drops) {
+      const i = recentIds.indexOf(d.matchId);
+      if (i >= 0) dropCrown(row?.children[i]?.querySelector('[data-crown]'), size, d.at - now);
+    }
+  }
   rolled
     .sort((a, b) => a.widget.x - b.widget.x)
     .forEach(({ widget, slot, label }, i) => {
