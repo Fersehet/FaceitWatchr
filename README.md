@@ -19,9 +19,15 @@ Build your own Faceit overlays (Elo, level, K/D, session stats, …) for OBS and
 
 **Pick your stats:** every stat can be shown or hidden on its own, each one has a fixed spot. Colours are set under **Design**.
 
-**All-time, season and session:** the stats at the bottom (win rate, K/D, HS %, ADR, matches) rotate between your all-time, season and session values. Under **Design** you choose which of the three are shown and how many seconds each one stays. Session values appear once you have played a match in the session. The session restarts automatically after midnight in the server's time zone (set `TZ`, e.g. `TZ=Europe/Berlin` in Docker), as soon as no match was recorded for 2 hours; a start time you set by hand in the editor stays until you restart the session. When Faceit resets your Elo for a new season, the season start date switches to that day automatically, and during the 10 calibration matches the overlay shows your matchmaking wins and losses instead of your Elo. A date you set in the editor stays until the next reset.
+**All-time, season and session:** the stats at the bottom (win rate, K/D, HS %, ADR, matches) rotate between your all-time, season and session values. Under **Design** you choose which of the three are shown and how many seconds each one stays. Session values appear once you have played a match in the session. The session restarts automatically after midnight in the server's time zone (set `TZ`, e.g. `TZ=Europe/Berlin` in Docker), as soon as no match was recorded for 2 hours, so a session that runs past midnight resets 2 hours after your last game. To count the session from an earlier time, set **Session start** (date and time) under the session info in the editor; a start time set by hand stays until you press **Restart session**, which switches back to the automatic session. When Faceit resets your Elo for a new season, the season start date switches to that day automatically, and during the 10 calibration matches the overlay shows your matchmaking wins and losses instead of your Elo. A date you set in the editor stays until the next reset.
 
 ![Editor with the stats list](docs/screenshots/editor-widgets.png)
+
+**New game animation:** when a game comes in, Elo today and your Elo count up or down, the level bar and the numbers under it fill or empty along with them, and the box of the new game grows in on the left while the older ones move over. Everything starts together and uses the same timing. On a level change the bar runs over into the next level and the level badge switches at that moment. Turn it on or off under **Design** with **Animation on a new game**; hover over that option to see a preview. It is skipped when your system asks for reduced motion.
+
+<p align="center">
+  <img src="docs/screenshots/new-game.gif" alt="Overlay animation after a win and a loss: Elo counts, the bar fills and empties, the new game's box grows in" width="440">
+</p>
 
 **Statistics:** Elo history of your last 20 matches, the current season and all Faceit levels at a glance.
 
@@ -29,7 +35,7 @@ Build your own Faceit overlays (Elo, level, K/D, session stats, …) for OBS and
 
 ![Statistics view with Elo history, season, levels and the saved matches with one match opened](docs/screenshots/stats.png)
 
-The overlay and editor screenshots use the stats of donk (Faceit donk666, as of Oct 25, 2026), played back in demo mode. The statistics screenshot shows the sample data of demo mode. The editor is available in English, German, Russian and French.
+The overlay and editor screenshots use the stats of donk (Faceit donk666, as of Oct 25, 2026), played back in demo mode. The statistics screenshot and the animation show sample data. The editor is available in English, German, Russian and French.
 
 ## Requirements
 
