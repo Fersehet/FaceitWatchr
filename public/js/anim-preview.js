@@ -103,6 +103,8 @@ export function showAnimationPreview(anchor, overlay, state, title) {
     delete stage.__fwValues;
     delete stage.__fwRecent;
     delete stage.__fwAnim;
+    delete stage.__fwAllTime;
+    delete stage.__fwLastState;
     renderOverlay(stage, demo, before, { forceMotion: true });
     // Jede Runde ein neues Spiel: mal Sieg, mal Niederlage, mit anderer Elo
     const after = withOneGame(before);

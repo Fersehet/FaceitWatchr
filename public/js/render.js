@@ -411,7 +411,7 @@ function animateElo(container, root, style, state, force = false, period = 'allt
     // Bilanz: nur ein neues Spiel zählt hoch; ein Zurücksetzen oder ein von Hand verschobener Session-Start zeigt einfach den neuen Stand
     const recordUp = newGame && !!now && !!prev && prev.wins != null && now.wins + now.losses > prev.wins + prev.losses && now.wins >= prev.wins && now.losses >= prev.losses;
     // Die angezeigten Stats (z. B. Session WR, K/D, Matches) zählen nur bei einem neuen Spiel und nur im selben Zeitraum mit
-    const statsUp = newGame && !!prev?.stats && !!now?.stats && prev.stats.period === now.stats.period && STAT_FIELDS.some(([, key]) => prev.stats[key] !== now.stats[key]);
+    const statsUp = (newGame || !!container.__fwCountStats) && !!prev?.stats && !!now?.stats && prev.stats.period === now.stats.period && STAT_FIELDS.some(([, key]) => prev.stats[key] !== now.stats[key]);
     if (!enabled || (!eloChanged && !newGame && !recordUp && !statsUp)) return;
     // Etwas Zeit pro Elo-Punkt, damit kleine Änderungen nicht hetzen und große nicht ewig dauern
     const duration = 1200 + Math.min(eloChanged ? Math.abs(now.elo - prev.elo) : 0, 60) * 15;
@@ -528,6 +528,33 @@ function animateElo(container, root, style, state, force = false, period = 'allt
   container.__fwRaf = requestAnimationFrame(step);
 }
 
+const ALLTIME_KEYS = ['matches', 'winRate', 'kd', 'hsPercent', 'adr'];
+
+/**
+ * Faceits All-Time-Stats kommen oft erst einen Abruf nach dem Match. Damit sie nicht sichtbar springen, gelten neue
+ * All-Time-Werte erst, wenn sie gerade nicht zu sehen sind (die Stats-Reihe zeigt Season oder Session) oder mit einem
+ * neuen Spiel (dann zählen sie mit). Wird nur All-Time gezeigt, zählen sie gleich zum neuen Wert.
+ */
+function latchAllTime(container, style, state, period) {
+  const p = state?.player;
+  if (!p) return state;
+  const real = Object.fromEntries(ALLTIME_KEYS.map((k) => [k, p[k]]));
+  const shown = container.__fwAllTime;
+  const recent = state.recentMatches ?? [];
+  const before = container.__fwRecent;
+  const newGame = !!recent[0]?.matchId && Array.isArray(before) && !before.some((m) => m.matchId === recent[0].matchId);
+  const onlyAllTime = availablePeriods(style, state).length === 1;
+  const changed = !!shown && shown.playerId === p.playerId && ALLTIME_KEYS.some((k) => shown[k] !== real[k]);
+  container.__fwCountStats = false;
+  if (!shown || shown.playerId !== p.playerId || period !== 'alltime' || newGame || onlyAllTime) {
+    container.__fwAllTime = { playerId: p.playerId, ...real };
+    container.__fwCountStats = onlyAllTime && changed && !newGame;
+    return state;
+  }
+  if (!changed) return state;
+  return { ...state, player: { ...p, ...Object.fromEntries(ALLTIME_KEYS.map((k) => [k, shown[k]])) } };
+}
+
 /**
  * Zeichnet ein Overlay in `container`.
  * Wechseln die Stats zwischen All-Time, Season und Session, zeichnet sich das Overlay zum Wechsel selbst neu;
@@ -539,13 +566,18 @@ export function renderOverlay(container, overlay, state, options = {}) {
   loadFont(style.fontFamily);
 
   const period = statsPeriod(style, state);
+  // Die Werte, die gerade zu sehen sind (All-Time ggf. noch auf dem alten Stand)
+  const shownBefore = container.__fwLastState;
+  const realState = state;
+  state = latchAllTime(container, style, state, period);
+  container.__fwLastState = state;
   const before = container.__fwPeriod;
   const animate = before !== undefined && before !== period && !reducedMotion();
   container.__fwPeriod = period;
   clearTimeout(container.__fwTimer);
   if (availablePeriods(style, state).length > 1) {
     const ms = cycleMs(style);
-    container.__fwTimer = setTimeout(() => (redraw ? redraw() : renderOverlay(container, overlay, state, options)), ms - (Date.now() % ms) + 20);
+    container.__fwTimer = setTimeout(() => (redraw ? redraw() : renderOverlay(container, overlay, realState, options)), ms - (Date.now() % ms) + 20);
   }
   const rolled = [];
 
@@ -597,7 +629,7 @@ export function renderOverlay(container, overlay, state, options = {}) {
   rolled
     .sort((a, b) => a.widget.x - b.widget.x)
     .forEach(({ widget, slot, label }, i) => {
-      const old = widgetContent(widget, style, state, before) ?? el('div', { opacity: 0.4 }, '–');
+      const old = widgetContent(widget, style, shownBefore ?? state, before) ?? el('div', { opacity: 0.4 }, '–');
       rollIn(slot, old, i, widget.color || style.accentColor);
       const oldLabel = widgetLabel(widget, before);
       if (label && oldLabel !== label.textContent) fadeLabel(label, oldLabel, i);
