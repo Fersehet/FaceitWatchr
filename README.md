@@ -23,10 +23,10 @@ Build your own Faceit overlays (Elo, level, K/D, session stats, …) for OBS and
 
 ![Editor with the stats list](docs/screenshots/editor-widgets.png)
 
-**New game animation:** when a game comes in, Elo today and your Elo count up or down, the session wins or losses count up, the level bar and the numbers under it fill or empty along with them, and the box of the new game grows in on the left while the older ones move over. Elo, Elo today, wins/losses and the new box change together: if Faceit's profile is late with the new Elo, FaceitWatchr takes it from Faceit's Elo history. Only if neither has it after about three updates, the game shows with an estimate and the Elo follows later. Everything starts together and uses the same timing. On a level change the bar runs over into the next level and the level badge switches at that moment. Turn it on or off under **Design** with **Animation on a new game**; hover over that option to see a preview with your overlay as it is right now plus one random win or loss. It is skipped when your system asks for reduced motion.
+**New game animation:** when a game comes in, Elo today and your Elo count up or down, the session wins or losses count up, the stats row that is showing (win rate, K/D, HS %, ADR, matches) counts to its new values, the level bar and the numbers under it fill or empty along with them, and the box of the new game grows in on the left while the older ones move over. Elo, Elo today, wins/losses and the new box change together: if Faceit's profile is late with the new Elo, FaceitWatchr takes it from Faceit's Elo history. Only if neither has it after about three updates, the game shows with an estimate and the Elo follows later. Everything starts together and uses the same timing. On a level change the bar runs over into the next level and the level badge switches at that moment. Turn it on or off under **Design** with **Animation on a new game**; hover over that option to see a preview with your overlay as it is right now plus one random win or loss. It is skipped when your system asks for reduced motion.
 
 <p align="center">
-  <img src="docs/screenshots/new-game.gif" alt="Overlay animation after a win: Elo today, the Elo and the wins count up and the new game's box grows in" width="440">
+  <img src="docs/screenshots/new-game.gif" alt="Overlay animation after a win: Elo today, the Elo, the wins and the matches count up and the new game's box grows in" width="440">
 </p>
 
 **Statistics:** Elo history of your last 20 matches, the current season and all Faceit levels at a glance.
