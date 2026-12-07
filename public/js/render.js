@@ -251,7 +251,10 @@ function widgetContent(widget, style, state, period = 'alltime') {
       // Feste Breite für „0W - 0L“, rechtsbündig: Bei zweistelligen Zahlen wächst die Bilanz nach links,
       // im Standard-Layout (x 336, Schrift 18) bleibt das rechte Ende bündig mit dem Elo-Balken bei x 400
       const wrap = el('div', { fontWeight: 700, display: 'flex', justifyContent: 'flex-end', width: `${size * 3.56}px` });
-      wrap.append(el('span', { color: style.positiveColor }, `${s.wins}W`), el('span', {}, '\u00a0-\u00a0'), el('span', { color: style.negativeColor }, `${s.losses}L`));
+      const [winsEl, lossesEl] = [el('span', { color: style.positiveColor, display: 'inline-block' }, `${s.wins}W`), el('span', { color: style.negativeColor, display: 'inline-block' }, `${s.losses}L`)];
+      winsEl.dataset.fw = 'wins';
+      lossesEl.dataset.fw = 'losses';
+      wrap.append(winsEl, el('span', {}, '\u00a0-\u00a0'), lossesEl);
       return wrap;
     }
     case 'matches':
@@ -361,7 +364,8 @@ function animateElo(container, root, style, state, force = false) {
   cancelAnimationFrame(container.__fwRaf);
   const p = state?.player;
   const matches = state?.recentMatches ?? [];
-  const now = p && !state.calibration ? { elo: p.elo, level: p.level, today: state?.session?.eloChange ?? 0 } : null;
+  const sess = state?.session;
+  const now = p && !state.calibration ? { elo: p.elo, level: p.level, today: sess?.eloChange ?? 0, wins: sess?.wins ?? 0, losses: sess?.losses ?? 0 } : null;
   // Ein anderer Spieler (z. B. neuer Nickname) ist kein neues Spiel: nichts vergleichen
   if (container.__fwPlayer !== p?.playerId) {
     container.__fwPlayer = p?.playerId;
@@ -380,7 +384,7 @@ function animateElo(container, root, style, state, force = false) {
     return;
   }
   // Eine laufende Animation weiterführen, solange der Zustand derselbe ist; sonst neu entscheiden
-  if (anim && (!running || now?.elo !== anim.now?.elo || matches[0]?.matchId !== anim.matchId)) anim = null;
+  if (anim && (!running || now?.elo !== anim.now?.elo || now?.wins !== anim.now?.wins || now?.losses !== anim.now?.losses || matches[0]?.matchId !== anim.matchId)) anim = null;
   if (!anim) {
     // Kommt mitten in einer Animation ein neuer Stand (z. B. die Elo eines Spiels erst einen Abruf später),
     // geht es von den gerade gezeigten Werten aus weiter statt zu springen
@@ -393,14 +397,17 @@ function animateElo(container, root, style, state, force = false) {
     const eloChanged = !!now && !!prev && prev.elo !== now.elo;
     // Neues Spiel = ein Match ganz vorn, das vorher nicht in der Reihe war
     const newGame = !!matches[0]?.matchId && !!prevMatches?.length && !prevMatches.some((m) => m.matchId === matches[0].matchId);
-    if (!enabled || (!eloChanged && !newGame)) return;
+    // Bilanz: nur ein neues Spiel zählt hoch; ein Zurücksetzen oder ein von Hand verschobener Session-Start zeigt einfach den neuen Stand
+    const recordUp = newGame && !!now && !!prev && prev.wins != null && now.wins + now.losses > prev.wins + prev.losses && now.wins >= prev.wins && now.losses >= prev.losses;
+    if (!enabled || (!eloChanged && !newGame && !recordUp)) return;
     // Etwas Zeit pro Elo-Punkt, damit kleine Änderungen nicht hetzen und große nicht ewig dauern
     const duration = 1200 + Math.min(eloChanged ? Math.abs(now.elo - prev.elo) : 0, 60) * 15;
-    anim = { prev, now, eloChanged, newGame, prevMatches, matches, matchId: matches[0]?.matchId, duration, startedAt: performance.now() };
+    container.__fwShown = { ...prev };
+    anim = { prev, now, eloChanged, newGame, recordUp, prevMatches, matches, matchId: matches[0]?.matchId, duration, startedAt: performance.now() };
     container.__fwAnim = anim;
   }
 
-  const { prev, now: target, eloChanged, newGame, prevMatches, duration } = anim;
+  const { prev, now: target, eloChanged, newGame, recordUp, prevMatches, duration } = anim;
   const nodes = Object.fromEntries([...root.querySelectorAll('[data-fw]')].map((n) => [n.dataset.fw, n]));
   // Zahl im neuen Kasten zählt von 0 bis zur Elo-Änderung des Spiels
   const newBox = newGame ? nodes.recent?.children[0] : null;
@@ -414,7 +421,7 @@ function animateElo(container, root, style, state, force = false) {
       const todayNow = Math.round(prev.today + (target.today - prev.today) * k);
       const level = t <= 0 ? prev.level : t >= 1 ? target.level : levelFor(elo);
       const parts = progressParts(level, elo);
-      container.__fwShown = { elo, level, today: todayNow };
+      container.__fwShown = { ...container.__fwShown, elo, level, today: todayNow };
       if (nodes.level && nodes.level.dataset.level !== String(level)) {
         nodes.level.dataset.level = String(level);
         nodes.level.replaceChildren(levelBadge(level, Number(nodes.level.dataset.size)));
@@ -430,6 +437,13 @@ function animateElo(container, root, style, state, force = false) {
       if (nodes.up) nodes.up.textContent = parts.up;
     }
     if (newTarget !== null) newNum.textContent = String(Math.round(newTarget * k));
+    if (recordUp) {
+      const wins = Math.round(prev.wins + (target.wins - prev.wins) * k);
+      const losses = Math.round(prev.losses + (target.losses - prev.losses) * k);
+      container.__fwShown = { ...(container.__fwShown ?? prev), wins, losses };
+      if (nodes.wins) nodes.wins.textContent = `${wins}W`;
+      if (nodes.losses) nodes.losses.textContent = `${losses}L`;
+    }
   };
   const progress = () => Math.max(0, Math.min(1, (performance.now() - anim.startedAt - COUNT_DELAY_MS) / duration));
 
@@ -438,6 +452,20 @@ function animateElo(container, root, style, state, force = false) {
 
   // Negative Verzögerung = die Animation setzt dort ein, wo sie beim Neuzeichnen gerade war
   const timing = { duration, delay: COUNT_DELAY_MS - (performance.now() - anim.startedAt), easing: EASE_COUNT, fill: 'backwards' };
+  if (recordUp) {
+    // Kurzes Aufleuchten an der Zahl, die sich geändert hat (bei Sieg und Niederlage zugleich an beiden)
+    for (const [node, before, after, color] of [[nodes.wins, prev.wins, target.wins, style.positiveColor], [nodes.losses, prev.losses, target.losses, style.negativeColor]]) {
+      if (!node || after <= before) continue;
+      node.animate(
+        [
+          { transform: 'scale(1)', textShadow: `0 0 0 ${hexToRgba(color, 0)}` },
+          { offset: 0.45, transform: 'scale(1.18)', textShadow: `0 0 12px ${hexToRgba(color, 0.7)}` },
+          { transform: 'scale(1)', textShadow: `0 0 0 ${hexToRgba(color, 0)}` },
+        ],
+        { ...timing, fill: 'none' },
+      );
+    }
+  }
   if (newBox) {
     const row = nodes.recent;
     const slot = Number(row.dataset.slot);
