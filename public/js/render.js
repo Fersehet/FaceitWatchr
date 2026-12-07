@@ -360,12 +360,22 @@ const levelFor = (elo) => LEVEL_THRESHOLDS.reduce((level, min, i) => (elo >= min
  * Kästen nach rechts rücken. Zeichnet das Overlay währenddessen neu (z. B. beim Wechsel der Stats), läuft die Animation
  * an der gleichen Stelle weiter.
  */
-function animateElo(container, root, style, state, force = false) {
+/** Die wechselnden Stats, ihr Wert und wie er angezeigt wird */
+const STAT_FIELDS = [
+  ['matches', 'matches', (v) => String(Math.round(v))],
+  ['seasonWinRate', 'winRate', (v) => `${Math.round(v)}%`],
+  ['kd', 'kd', (v) => v.toFixed(2)],
+  ['hsPercent', 'hsPercent', (v) => `${Math.round(v)}%`],
+  ['adr', 'adr', (v) => v.toFixed(1)],
+];
+
+function animateElo(container, root, style, state, force = false, period = 'alltime') {
   cancelAnimationFrame(container.__fwRaf);
   const p = state?.player;
   const matches = state?.recentMatches ?? [];
   const sess = state?.session;
-  const now = p && !state.calibration ? { elo: p.elo, level: p.level, today: sess?.eloChange ?? 0, wins: sess?.wins ?? 0, losses: sess?.losses ?? 0 } : null;
+  const stats = periodValues(state, period);
+  const now = p && !state.calibration ? { elo: p.elo, level: p.level, today: sess?.eloChange ?? 0, wins: sess?.wins ?? 0, losses: sess?.losses ?? 0, stats: stats && { period, ...stats } } : null;
   // Ein anderer Spieler (z. B. neuer Nickname) ist kein neues Spiel: nichts vergleichen
   if (container.__fwPlayer !== p?.playerId) {
     container.__fwPlayer = p?.playerId;
@@ -384,7 +394,8 @@ function animateElo(container, root, style, state, force = false) {
     return;
   }
   // Eine laufende Animation weiterführen, solange der Zustand derselbe ist; sonst neu entscheiden
-  if (anim && (!running || now?.elo !== anim.now?.elo || now?.wins !== anim.now?.wins || now?.losses !== anim.now?.losses || matches[0]?.matchId !== anim.matchId)) anim = null;
+  const sameStats = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  if (anim && (!running || now?.elo !== anim.now?.elo || now?.wins !== anim.now?.wins || now?.losses !== anim.now?.losses || !sameStats(now?.stats, anim.now?.stats) || matches[0]?.matchId !== anim.matchId)) anim = null;
   if (!anim) {
     // Kommt mitten in einer Animation ein neuer Stand (z. B. die Elo eines Spiels erst einen Abruf später),
     // geht es von den gerade gezeigten Werten aus weiter statt zu springen
@@ -399,15 +410,17 @@ function animateElo(container, root, style, state, force = false) {
     const newGame = !!matches[0]?.matchId && Array.isArray(prevMatches) && !prevMatches.some((m) => m.matchId === matches[0].matchId);
     // Bilanz: nur ein neues Spiel zählt hoch; ein Zurücksetzen oder ein von Hand verschobener Session-Start zeigt einfach den neuen Stand
     const recordUp = newGame && !!now && !!prev && prev.wins != null && now.wins + now.losses > prev.wins + prev.losses && now.wins >= prev.wins && now.losses >= prev.losses;
-    if (!enabled || (!eloChanged && !newGame && !recordUp)) return;
+    // Die angezeigten Stats (z. B. Session WR, K/D, Matches) zählen nur bei einem neuen Spiel und nur im selben Zeitraum mit
+    const statsUp = newGame && !!prev?.stats && !!now?.stats && prev.stats.period === now.stats.period && STAT_FIELDS.some(([, key]) => prev.stats[key] !== now.stats[key]);
+    if (!enabled || (!eloChanged && !newGame && !recordUp && !statsUp)) return;
     // Etwas Zeit pro Elo-Punkt, damit kleine Änderungen nicht hetzen und große nicht ewig dauern
     const duration = 1200 + Math.min(eloChanged ? Math.abs(now.elo - prev.elo) : 0, 60) * 15;
     container.__fwShown = { ...prev };
-    anim = { prev, now, eloChanged, newGame, recordUp, prevMatches, matches, matchId: matches[0]?.matchId, duration, startedAt: performance.now() };
+    anim = { prev, now, eloChanged, newGame, recordUp, statsUp, prevMatches, matches, matchId: matches[0]?.matchId, duration, startedAt: performance.now() };
     container.__fwAnim = anim;
   }
 
-  const { prev, now: target, eloChanged, newGame, recordUp, prevMatches, duration } = anim;
+  const { prev, now: target, eloChanged, newGame, recordUp, statsUp, prevMatches, duration } = anim;
   const nodes = Object.fromEntries([...root.querySelectorAll('[data-fw]')].map((n) => [n.dataset.fw, n]));
   // Zahl im neuen Kasten zählt von 0 bis zur Elo-Änderung des Spiels
   const newBox = newGame ? nodes.recent?.children[0] : null;
@@ -437,6 +450,18 @@ function animateElo(container, root, style, state, force = false) {
       if (nodes.up) nodes.up.textContent = parts.up;
     }
     if (newTarget !== null) newNum.textContent = String(Math.round(newTarget * k));
+    if (statsUp) {
+      const shown = {};
+      for (const [type, key, format] of STAT_FIELDS) {
+        const [a, b] = [prev.stats[key], target.stats[key]];
+        if (a == null || b == null) continue;
+        shown[key] = a + (b - a) * k;
+        const node = nodes[`stat-${type}`];
+        // Ist inzwischen ein anderer Zeitraum zu sehen (Wechsel während der Animation), bleibt dessen Wert stehen
+        if (node && node.dataset.period === target.stats.period) node.textContent = format(shown[key]);
+      }
+      container.__fwShown = { ...(container.__fwShown ?? prev), stats: { ...prev.stats, ...shown } };
+    }
     if (recordUp) {
       const wins = Math.round(prev.wins + (target.wins - prev.wins) * k);
       const losses = Math.round(prev.losses + (target.losses - prev.losses) * k);
@@ -540,6 +565,11 @@ export function renderOverlay(container, overlay, state, options = {}) {
   for (const widget of overlay.widgets) {
     if (!widget.enabled) continue;
     const content = widgetContent(widget, style, state, period);
+    // Die wechselnden Stats (WR, K/D, HS %, ADR, Matches) zählen bei einem neuen Spiel mit; der Zeitraum gehört dazu
+    if (content && PERIOD_WIDGETS.has(widget.type)) {
+      content.dataset.fw = `stat-${widget.type}`;
+      content.dataset.period = period;
+    }
     const node = el('div', {
       position: 'absolute',
       left: `${widget.x}px`,
@@ -563,7 +593,7 @@ export function renderOverlay(container, overlay, state, options = {}) {
   }
 
   container.replaceChildren(root);
-  animateElo(container, root, style, state, !!options.forceMotion);
+  animateElo(container, root, style, state, !!options.forceMotion, period);
   rolled
     .sort((a, b) => a.widget.x - b.widget.x)
     .forEach(({ widget, slot, label }, i) => {

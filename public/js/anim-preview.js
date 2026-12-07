@@ -34,6 +34,19 @@ function withOneGame(before) {
   s.matches += 1;
   s[win ? 'wins' : 'losses'] += 1;
   s.winRate = Math.round((s.wins / s.matches) * 100);
+  // K/D, HS % und ADR der Session bewegen sich mit dem Spiel ein Stück (nach einem Sieg eher nach oben)
+  const step = (value, size, digits) => (value == null ? value : Math.max(0, +(value + (win ? 1 : -1) * size * (0.4 + Math.random() * 0.6)).toFixed(digits)));
+  s.kd = step(s.kd ?? (win ? 1.1 : 0.9), 0.08, 2);
+  s.hsPercent = step(s.hsPercent ?? 45, 3, 0);
+  s.adr = step(s.adr ?? 80, 6, 1);
+  // Season zählt das Spiel ebenfalls
+  const season = after.season;
+  if (season) {
+    season.matches += 1;
+    if (win) season.wins += 1;
+    else season.losses = (season.losses ?? 0) + 1;
+    season.winRate = Math.round((season.wins / season.matches) * 100);
+  }
   const recent = after.recentMatches ?? [];
   const game = { matchId: `preview-${Date.now()}`, result: win ? 'W' : 'L', eloChange: change, estimated: false, mvp: false, ranked: true, map: '', finishedAt: new Date().toISOString() };
   // Wie im Overlay: die Reihe wächst bis fünf Kästen, danach fällt der älteste heraus
@@ -58,6 +71,10 @@ export function showAnimationPreview(anchor, overlay, state, title) {
   const before = state?.player ? structuredClone({ ...state, calibration: null }) : demoState();
   before.session ??= { startedAt: '', eloChange: 0, matches: 0, wins: 0, losses: 0, winRate: 0, kd: null, hsPercent: null, adr: null };
   before.recentMatches ??= [];
+  // Ohne Spiel in der Session gibt es noch keine Session-Stats; käme der Zeitraum mit dem Vorschau-Spiel dazu, würde die
+  // Stats-Reihe den Zeitraum wechseln statt zu zählen. Darum in diesem Fall ohne Session-Zeitraum zeigen.
+  const periods = demo.style.statsPeriods ?? [];
+  if (!before.session.matches && periods.length > 1 && periods.includes('session')) demo.style.statsPeriods = periods.filter((x) => x !== 'session');
   const { width, height } = overlay.style;
   const k = Math.min(1, 300 / width);
 
