@@ -48,7 +48,8 @@ function withOneGame(before) {
     season.winRate = Math.round((season.wins / season.matches) * 100);
   }
   const recent = after.recentMatches ?? [];
-  const game = { matchId: `preview-${Date.now()}`, result: win ? 'W' : 'L', eloChange: change, estimated: false, mvp: false, ranked: true, map: '', finishedAt: new Date().toISOString() };
+  // Ab und zu ein MVP-Spiel, damit die Krone in der Vorschau zu sehen ist
+  const game = { matchId: `preview-${Date.now()}`, result: win ? 'W' : 'L', eloChange: change, estimated: false, mvp: Math.random() < 0.35, ranked: true, map: '', finishedAt: new Date().toISOString() };
   // Wie im Overlay: die Reihe wächst bis fünf Kästen, danach fällt der älteste heraus
   after.recentMatches = [game, ...recent].slice(0, Math.max(recent.length, Math.min(recent.length + 1, 5)));
   return after;
