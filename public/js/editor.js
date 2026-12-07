@@ -1,4 +1,5 @@
 import { renderOverlay } from './render.js';
+import { showAnimationPreview, hideAnimationPreview } from './anim-preview.js';
 import { createIntro, createLoader } from './loader.js';
 import { initLangSelect, locale, setText, showText, t, tx, widgetName, wx } from './i18n.js';
 import { loadStats, renderStats } from './stats.js';
@@ -155,6 +156,7 @@ const STYLE_FIELDS = [
   ['textColor', 'textColor', 'color'],
   ['accentColor', 'accentColor', 'color'],
   ['showAvatarFrame', 'showFrame', 'checkbox'],
+  ['animateElo', 'animateElo', 'checkbox'],
   ['statsPeriods', 'statsPeriods', 'periods'],
   ['statsCycleSeconds', 'statsCycleSeconds', 'number', { min: 3, max: 600 }],
   ['scale', 'scale', 'select', { options: [[1, '100 %'], [1.5, '150 %'], [2, '200 %'], [3, '300 %']] }],
@@ -162,6 +164,7 @@ const STYLE_FIELDS = [
 
 function renderStyleForm() {
   const form = $('styleForm');
+  hideAnimationPreview();
   form.replaceChildren();
   for (const [key, labelKey, type, attrs] of STYLE_FIELDS) {
     // Die Sekunden gelten nur beim Wechseln
@@ -190,7 +193,17 @@ function renderStyleForm() {
       select.addEventListener('change', () => set(select.value));
       form.appendChild(field(label, select, 'full'));
     } else if (type === 'checkbox') {
-      form.appendChild(field(label, input('checkbox', !!overlay.style[key], set), 'full'));
+      const row = field(label, input('checkbox', !!overlay.style[key], set), 'full');
+      if (key === 'animateElo') {
+        // Beim Darüberfahren zeigt eine kleine Vorschau, wie ein neues Spiel einläuft
+        const show = () => showAnimationPreview(row, overlay, state?.player, tx('animatePreview'));
+        row.addEventListener('mouseenter', show);
+        row.addEventListener('focusin', show);
+        // Erst schließen, wenn weder die Maus darüber noch der Fokus darin ist
+        row.addEventListener('mouseleave', () => row.contains(document.activeElement) || hideAnimationPreview());
+        row.addEventListener('focusout', () => row.matches(':hover') || hideAnimationPreview());
+      }
+      form.appendChild(row);
     } else {
       form.appendChild(field(label, input(type, overlay.style[key], set, attrs)));
     }

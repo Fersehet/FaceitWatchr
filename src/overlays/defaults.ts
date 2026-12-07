@@ -73,6 +73,7 @@ export function defaultStyle(): OverlayStyle {
     positiveColor: '#32d74b',
     negativeColor: '#ff453a',
     showAvatarFrame: true,
+    animateElo: true,
     statsPeriods: ['alltime', 'season', 'session'],
     statsCycleSeconds: 10,
     scale: 1,
@@ -97,7 +98,7 @@ export function createDefaultOverlay(name = 'Standard'): Overlay {
  */
 export function upgradeOverlay(overlay: Overlay): Overlay {
   // Nur diese Design-Werte lassen sich im Editor einstellen, alle anderen stehen fest auf dem Standard
-  const editable = ['background', 'backgroundOpacity', 'textColor', 'accentColor', 'showAvatarFrame', 'statsPeriods', 'statsCycleSeconds', 'scale'] as const;
+  const editable = ['background', 'backgroundOpacity', 'textColor', 'accentColor', 'showAvatarFrame', 'animateElo', 'statsPeriods', 'statsCycleSeconds', 'scale'] as const;
   const style: Partial<OverlayStyle> & { statsPeriod?: string } = overlay.style ?? {};
   // Früher nur Season/All-Time: „Abwechselnd“ wechselt jetzt durch alle drei, „Nur …“ bleibt fest
   if (!style.statsPeriods && style.statsPeriod) style.statsPeriods = style.statsPeriod === 'cycle' ? ['alltime', 'season', 'session'] : [style.statsPeriod as StatsPeriod];
