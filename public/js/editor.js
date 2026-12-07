@@ -196,7 +196,7 @@ function renderStyleForm() {
       const row = field(label, input('checkbox', !!overlay.style[key], set), 'full');
       if (key === 'animateElo') {
         // Beim Darüberfahren zeigt eine kleine Vorschau, wie ein neues Spiel einläuft
-        const show = () => showAnimationPreview(row, overlay, state?.player, tx('animatePreview'));
+        const show = () => showAnimationPreview(row, overlay, state, tx('animatePreview'));
         row.addEventListener('mouseenter', show);
         row.addEventListener('focusin', show);
         // Erst schließen, wenn weder die Maus darüber noch der Fokus darin ist

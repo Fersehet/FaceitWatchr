@@ -396,7 +396,7 @@ function animateElo(container, root, style, state, force = false) {
     const enabled = force || !reducedMotion();
     const eloChanged = !!now && !!prev && prev.elo !== now.elo;
     // Neues Spiel = ein Match ganz vorn, das vorher nicht in der Reihe war
-    const newGame = !!matches[0]?.matchId && !!prevMatches?.length && !prevMatches.some((m) => m.matchId === matches[0].matchId);
+    const newGame = !!matches[0]?.matchId && Array.isArray(prevMatches) && !prevMatches.some((m) => m.matchId === matches[0].matchId);
     // Bilanz: nur ein neues Spiel zählt hoch; ein Zurücksetzen oder ein von Hand verschobener Session-Start zeigt einfach den neuen Stand
     const recordUp = newGame && !!now && !!prev && prev.wins != null && now.wins + now.losses > prev.wins + prev.losses && now.wins >= prev.wins && now.losses >= prev.losses;
     if (!enabled || (!eloChanged && !newGame && !recordUp)) return;
