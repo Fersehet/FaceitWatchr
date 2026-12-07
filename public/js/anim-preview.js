@@ -3,22 +3,42 @@ import { renderOverlay, LEVEL_THRESHOLDS } from './render.js';
 
 let current = null;
 
-/** Zwei Zustände: vor und nach einem gewonnenen Spiel (+26), innerhalb eines Levels, damit der Balken sichtbar wächst. */
-function demoStates(player) {
-  const base = player ?? { nickname: 'Player', avatar: '', avatarFrame: '', matches: 100, wins: 52, winRate: 52, kd: 1.1, hsPercent: 45, adr: 80, recentResults: ['W', 'L', 'W', 'L', 'W'], playerId: 'demo' };
-  const level = Math.min(base.level || 7, 9);
-  const min = LEVEL_THRESHOLDS[level - 1];
-  const elo = Math.round(min + (LEVEL_THRESHOLDS[level] - min) * 0.4);
+/** Ohne geladenen Spieler (z. B. noch kein Nickname): Beispieldaten */
+function demoState() {
   const match = (id, result, eloChange) => ({ matchId: id, result, eloChange, estimated: false, mvp: false, ranked: true, map: '', finishedAt: '' });
-  const older = [match('d5', 'W', 25), match('d4', 'L', -24), match('d3', 'W', 26), match('d2', 'L', -25), match('d1', 'W', 24)];
-  const make = (gain, today, matches) => ({
-    player: { ...base, level, elo: elo + gain },
-    session: { eloChange: today, matches: 3, wins: 2, losses: 1, winRate: 67, kd: 1.2, hsPercent: 45, adr: 80, startedAt: '' },
+  return {
+    player: { nickname: 'Player', avatar: '', avatarFrame: '', level: 7, elo: 1423, matches: 100, wins: 52, winRate: 52, kd: 1.1, hsPercent: 45, adr: 80, recentResults: ['W', 'L', 'W', 'L', 'W'], playerId: 'demo' },
+    session: { eloChange: 10, matches: 3, wins: 2, losses: 1, winRate: 67, kd: 1.2, hsPercent: 45, adr: 80, startedAt: '' },
     season: null,
     calibration: null,
-    recentMatches: matches,
-  });
-  return { before: make(0, 10, older), after: make(26, 36, [match('d6', 'W', 26), ...older.slice(0, 4)]) };
+    recentMatches: [match('d5', 'W', 25), match('d4', 'L', -24), match('d3', 'W', 26), match('d2', 'L', -25), match('d1', 'W', 24)],
+  };
+}
+
+const levelFor = (elo) => LEVEL_THRESHOLDS.reduce((level, min, i) => (elo >= min ? i + 1 : level), 1);
+const randomInt = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
+
+/** Der aktuelle Stand des Overlays plus ein Spiel: zufällig Sieg oder Niederlage mit zufälliger Elo-Änderung */
+function withOneGame(before) {
+  const after = structuredClone(before);
+  const win = Math.random() < 0.5;
+  const change = (win ? 1 : -1) * randomInt(18, 32);
+  const p = after.player;
+  p.elo = Math.max(1, p.elo + change);
+  p.level = levelFor(p.elo);
+  p.matches += 1;
+  if (win) p.wins += 1;
+  p.winRate = Math.round((p.wins / p.matches) * 100);
+  const s = after.session;
+  s.eloChange += change;
+  s.matches += 1;
+  s[win ? 'wins' : 'losses'] += 1;
+  s.winRate = Math.round((s.wins / s.matches) * 100);
+  const recent = after.recentMatches ?? [];
+  const game = { matchId: `preview-${Date.now()}`, result: win ? 'W' : 'L', eloChange: change, estimated: false, mvp: false, ranked: true, map: '', finishedAt: new Date().toISOString() };
+  // Wie im Overlay: die Reihe wächst bis fünf Kästen, danach fällt der älteste heraus
+  after.recentMatches = [game, ...recent].slice(0, Math.max(recent.length, Math.min(recent.length + 1, 5)));
+  return after;
 }
 
 export function hideAnimationPreview() {
@@ -27,14 +47,17 @@ export function hideAnimationPreview() {
 }
 
 /** Zeigt die Vorschau neben `anchor`. `title` ist die Überschrift, `overlay` das aktuelle Design. */
-export function showAnimationPreview(anchor, overlay, player, title) {
+export function showAnimationPreview(anchor, overlay, state, title) {
   // Schon offen für diese Zeile (z. B. Klick nach dem Darüberfahren): nicht neu starten
   if (current?.anchor === anchor) return;
   hideAnimationPreview();
   if (!overlay) return;
-  // Feste Zeitraum-Anzeige, sonst würde das Wechseln der Stats die Animation unterbrechen; Animation immer an
-  const demo = { ...overlay, style: { ...overlay.style, animateElo: true, statsPeriods: ['session'] } };
-  const { before, after } = demoStates(player);
+  // Das Design wie eingestellt, die Animation in der Vorschau immer an
+  const demo = { ...overlay, style: { ...overlay.style, animateElo: true } };
+  // Der Stand des Overlays gerade jetzt. Während der Kalibrierung versteckt das Overlay die Elo: in der Vorschau trotzdem zeigen
+  const before = state?.player ? structuredClone({ ...state, calibration: null }) : demoState();
+  before.session ??= { startedAt: '', eloChange: 0, matches: 0, wins: 0, losses: 0, winRate: 0, kd: null, hsPercent: null, adr: null };
+  before.recentMatches ??= [];
   const { width, height } = overlay.style;
   const k = Math.min(1, 300 / width);
 
@@ -64,6 +87,8 @@ export function showAnimationPreview(anchor, overlay, player, title) {
     delete stage.__fwRecent;
     delete stage.__fwAnim;
     renderOverlay(stage, demo, before, { forceMotion: true });
+    // Jede Runde ein neues Spiel: mal Sieg, mal Niederlage, mit anderer Elo
+    const after = withOneGame(before);
     timer = setTimeout(() => renderOverlay(stage, demo, after, { forceMotion: true }), 900);
   };
   run();
