@@ -50,6 +50,8 @@ export interface OverlayStyle {
   positiveColor: string;
   negativeColor: string;
   showAvatarFrame: boolean;
+  /** Nach einem neuen Spiel zählen Elo und „Elo heute“ hoch/runter, der Balken füllt sich und der neue Kasten läuft ein */
+  animateElo: boolean;
   /** Season WR, K/D, HS %, ADR und Matches wechseln der Reihe nach durch diese Zeiträume (einer = fest) */
   statsPeriods: StatsPeriod[];
   /** Sekunden bis zum nächsten Wechsel */
