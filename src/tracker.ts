@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { LEVEL_THRESHOLDS, type MatchResult, type PlayerSnapshot, type RecentMatch, type ScoreboardTeam, type StatsSource } from './faceit/types.ts';
+import { LEVEL_THRESHOLDS, levelForElo, type MatchResult, type PlayerSnapshot, type RecentMatch, type ScoreboardTeam, type StatsSource } from './faceit/types.ts';
 import type { Storage } from './storage/storage.ts';
 
 /** Beginn der aktuellen FACEIT-Season (Season 9), solange im Editor kein eigenes Datum gesetzt ist. */
@@ -107,6 +107,9 @@ export interface LiveState {
   error: string | null;
   updatedAt: string | null;
 }
+
+/** So lange nach einem Match wird Faceits Profil-Elo, die noch auf dem Stand davor ist, als verspätet behandelt. */
+const PROFILE_LAG_MS = 30 * 60 * 1000;
 
 /** Beginn des heutigen Tages um 0 Uhr in der Zeitzone des Servers (im Docker-Container mit TZ einstellbar). */
 const startOfToday = () => new Date().setHours(0, 0, 0, 0);
@@ -258,12 +261,15 @@ export class Tracker extends EventEmitter {
     }
     try {
       const player = await this.source.fetchPlayer(this.state.nickname);
+      // Hängt Faceits Profil noch hinterher, gilt schon hier die bekannte Elo: für den Verlauf und als Elo vor dem nächsten Match
+      this.useNewestElo(player);
       player.avatarFrame = await this.avatarFrame(player.playerId);
       const previous = this.storage.latestSnapshot(player.playerId);
       this.storage.saveSnapshot(player);
       const newRanked = await this.recordNewMatches(previous, player);
       this.detectSeasonReset(previous, player, newRanked);
       this.state.recentMatches = await this.recentMatches(player);
+      this.useNewestElo(player);
       this.state.player = player;
       this.state.session = this.sessionStats(player);
       await this.updateSeason(player);
@@ -284,7 +290,7 @@ export class Tracker extends EventEmitter {
       session &&
       !session.custom &&
       Date.parse(session.startedAt) < startOfToday() &&
-      !this.sessionMatches(player.playerId, new Date(Date.now() - IDLE_BEFORE_RESET_MS).toISOString(), 1).length;
+      !this.sessionMatches(player.playerId, new Date(Date.now() - IDLE_BEFORE_RESET_MS).toISOString(), 1, true).length;
     // Weniger Matches als beim Start (z. B. Demo-Neustart oder anderer Spieler) = neue Session
     if (!session || expired || session.playerId !== player.playerId || player.matches < session.startMatches) {
       session = this.newSession(player);
@@ -305,8 +311,11 @@ export class Tracker extends EventEmitter {
   }
 
   /** Alle gespeicherten Faceit-Matches seit `since` (Matchmaking, Hubs, Turniere, …) */
-  private sessionMatches(playerId: string, since: string, limit = 200): MatchResult[] {
-    return [...this.storage.listMatches(playerId, limit), ...this.pending.map((p) => p.match)].filter((m) => m.finishedAt >= since);
+  private sessionMatches(playerId: string, since: string, limit = 200, withPending = false): MatchResult[] {
+    // Ein Match, das noch auf seine Elo wartet, zählt erst mit, wenn es veröffentlicht ist: so ändern sich Bilanz, Elo,
+    // „Elo heute“ und die letzten Matches im selben Moment
+    const pending = withPending ? this.pending.map((p) => p.match) : [];
+    return [...this.storage.listMatches(playerId, limit), ...pending].filter((m) => m.finishedAt >= since);
   }
 
   /**
@@ -418,7 +427,16 @@ export class Tracker extends EventEmitter {
       console.error('Match-Details konnten nicht geladen werden:', err instanceof Error ? err.message : err);
     }
 
+    // Faceits Profil zeigt die neue Elo oft erst Minuten später als der Elo-Verlauf: wartet ein Match, auch dort nachsehen
+    const history = this.pending.some((p) => p.match.eloBefore !== null && player.elo === p.match.eloBefore) && this.source.fetchEloHistory
+      ? await this.source.fetchEloHistory(player.playerId, 5).catch(() => [])
+      : [];
     for (const p of [...this.pending]) {
+      const fromHistory = history[0]?.matchId === p.match.matchId ? history[0] : null;
+      if (fromHistory && p.match.eloBefore !== null && player.elo === p.match.eloBefore && fromHistory.elo !== player.elo) {
+        player.elo = fromHistory.elo;
+        player.level = levelForElo(fromHistory.elo);
+      }
       const known = p.match.eloBefore !== null && player.elo !== p.match.eloBefore;
       p.polls += 1;
       if (!known && p.polls < ELO_WAIT_POLLS) continue;
@@ -581,6 +599,21 @@ export class Tracker extends EventEmitter {
     } finally {
       this.backfilling = false;
     }
+  }
+
+  /**
+   * Hängt Faceits Profil hinterher (es zeigt noch die Elo vor dem neuesten Match, dessen Elo danach aber schon bekannt ist),
+   * gilt die bekannte Elo. Sobald das Profil nachzieht, stimmen beide überein.
+   */
+  private useNewestElo(player: PlayerSnapshot) {
+    // Das neueste Match mit Elo; ein Hub-Match danach ändert die Elo nicht
+    const newest = this.storage.listMatches(player.playerId, 10).find(isRanked);
+    if (!newest || newest.eloBefore == null || newest.eloAfter == null) return;
+    if (player.elo !== newest.eloBefore || newest.eloAfter === newest.eloBefore) return;
+    // Nur kurz nach dem Match: steht das Profil danach noch auf dem alten Wert, hat Faceit die Elo wohl zurückgenommen
+    if (Date.now() - Date.parse(newest.finishedAt) > PROFILE_LAG_MS) return;
+    player.elo = newest.eloAfter;
+    player.level = levelForElo(newest.eloAfter);
   }
 
   private eloBefore(playerId: string, finishedAt: string): number | null {
