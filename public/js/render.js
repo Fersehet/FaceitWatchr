@@ -289,6 +289,7 @@ const EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
  * Wechsel zwischen All-Time, Season und Session: Der alte Wert rollt nach oben weg, der neue kommt von unten nach,
  * von links nach rechts leicht versetzt. Die Beschriftung blendet über.
  */
+const SETTLE_MS = 900 + 1000; // Stats-Wechsel mit bis zu fünf Feldern, danach 1 s Ruhe
 function rollIn(slot, before, index, accent) {
   const delay = index * 70;
   const box = el('div', { position: 'relative', overflow: 'hidden', paddingBottom: '0.08em', marginBottom: '-0.08em' });
@@ -436,11 +437,14 @@ function animateElo(container, root, style, state, force = false, period = 'allt
     container.__fwShown = { ...prev };
     // Wechseln die Stats (All-Time/Season/Session), bevor die Animation fertig wäre, startet sie erst nach dem Wechsel;
     // bis dahin bleibt alles auf dem alten Stand
+    // Gestartet wird erst 1 s, nachdem die neuen Stats fertig eingerollt sind (520 ms + 70 ms Versatz je Feld)
     let wait = 0;
     if (availablePeriods(style, state).length > 1) {
       const ms = cycleMs(style);
-      const left = ms - (Date.now() % ms);
-      if (left < COUNT_DELAY_MS + duration + 150) wait = left + 100;
+      const since = Date.now() % ms;
+      const left = ms - since;
+      if (since < SETTLE_MS) wait = SETTLE_MS - since;
+      else if (left < COUNT_DELAY_MS + duration + 150) wait = left + SETTLE_MS;
     }
     anim = { prev, now, eloChanged, newGame, recordUp, statsUp, prevMatches, matches, matchId: matches[0]?.matchId, duration, startedAt: performance.now() + wait };
     container.__fwAnim = anim;
