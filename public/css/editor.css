@@ -145,6 +145,8 @@ button.danger:hover { border-color: var(--danger); color: var(--danger); }
 /* Sichtbare Sprache unten im Textstapel, damit sie direkt über dem Feld steht, auch wenn eine andere Sprache umbricht */
 .grid label > fw-i18n > fw-l { align-self: end; }
 .grid label.inline { flex-direction: row; justify-content: flex-start; align-items: center; gap: 6px; }
+/* Neben einem Haken die Beschriftung mittig zum Haken, auch wenn eine andere Sprache zwei Zeilen braucht */
+.grid label.inline > fw-i18n > fw-l { align-self: center; }
 .grid label.full { grid-column: 1 / -1; }
 
 /* Hintergrund wie der Website-Hero: feines Raster und ein Hauch Orange */
