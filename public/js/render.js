@@ -289,7 +289,7 @@ const EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
  * Wechsel zwischen All-Time, Season und Session: Der alte Wert rollt nach oben weg, der neue kommt von unten nach,
  * von links nach rechts leicht versetzt. Die Beschriftung blendet über.
  */
-const SETTLE_MS = 900 + 1000; // Stats-Wechsel mit bis zu fünf Feldern, danach 1 s Ruhe
+const SETTLE_MS = 1100 + 1000; // Stats-Wechsel mit bis zu fünf Feldern (760 ms + 4 × 70 ms Versatz), danach 1 s Ruhe
 function rollIn(slot, before, index, accent) {
   const delay = index * 70;
   const box = el('div', { position: 'relative', overflow: 'hidden', paddingBottom: '0.08em', marginBottom: '-0.08em' });
@@ -388,7 +388,7 @@ const STAT_FIELDS = [
   ['adr', 'adr', (v) => v.toFixed(1)],
 ];
 
-function animateElo(container, root, style, state, force = false, period = 'alltime') {
+function animateElo(container, root, style, state, force = false, period = 'alltime', { switched = false, noWait = false } = {}) {
   cancelAnimationFrame(container.__fwRaf);
   const p = state?.player;
   const matches = state?.recentMatches ?? [];
@@ -418,8 +418,15 @@ function animateElo(container, root, style, state, force = false, period = 'allt
   if (!anim) {
     // Kommt mitten in einer Animation ein neuer Stand (z. B. die Elo eines Spiels erst einen Abruf später),
     // geht es von den gerade gezeigten Werten aus weiter statt zu springen
-    const prev = running && container.__fwShown ? container.__fwShown : container.__fwValues;
-    const prevMatches = container.__fwRecent;
+    // Wartet die Animation desselben Spiels noch (z. B. auf den Stats-Wechsel) und kommt ein Nachzügler-Stand
+    // (Elo oder All-Time einen Abruf später), bleibt es dasselbe neue Spiel mit demselben Start
+    const old = container.__fwAnim;
+    const same = !!old && !!old.matchId && old.matchId === matches[0]?.matchId && running;
+    const waiting = same && performance.now() < old.startedAt + COUNT_DELAY_MS;
+    const prev = waiting ? old.prev : running && container.__fwShown ? container.__fwShown : container.__fwValues;
+    const prevMatches = waiting ? old.prevMatches : container.__fwRecent;
+    // Läuft sie schon, zählen Bilanz und Stats von den gezeigten Werten weiter (der Kasten ist schon da)
+    const carry = same && !waiting && old.newGame;
     container.__fwValues = now;
     container.__fwRecent = matches;
     container.__fwAnim = null;
@@ -428,9 +435,9 @@ function animateElo(container, root, style, state, force = false, period = 'allt
     // Neues Spiel = ein Match ganz vorn, das vorher nicht in der Reihe war
     const newGame = !!matches[0]?.matchId && Array.isArray(prevMatches) && !prevMatches.some((m) => m.matchId === matches[0].matchId);
     // Bilanz: nur ein neues Spiel zählt hoch; ein Zurücksetzen oder ein von Hand verschobener Session-Start zeigt einfach den neuen Stand
-    const recordUp = newGame && !!now && !!prev && prev.wins != null && now.wins + now.losses > prev.wins + prev.losses && now.wins >= prev.wins && now.losses >= prev.losses;
+    const recordUp = (newGame || carry) && !!now && !!prev && prev.wins != null && now.wins + now.losses > prev.wins + prev.losses && now.wins >= prev.wins && now.losses >= prev.losses;
     // Die angezeigten Stats (z. B. Session WR, K/D, Matches) zählen nur bei einem neuen Spiel und nur im selben Zeitraum mit
-    const statsUp = (newGame || !!container.__fwCountStats) && !!prev?.stats?.alltime && !!now?.stats && PERIODS.some((x) => STAT_FIELDS.some(([, key]) => prev.stats[x]?.[key] !== now.stats[x]?.[key]));
+    const statsUp = (newGame || carry || !!container.__fwCountStats) && !!prev?.stats?.alltime && !!now?.stats && PERIODS.some((x) => STAT_FIELDS.some(([, key]) => prev.stats[x]?.[key] !== now.stats[x]?.[key]));
     if (!enabled || (!eloChanged && !newGame && !recordUp && !statsUp)) return;
     // Etwas Zeit pro Elo-Punkt, damit kleine Änderungen nicht hetzen und große nicht ewig dauern
     const duration = 1200 + Math.min(eloChanged ? Math.abs(now.elo - prev.elo) : 0, 60) * 15;
@@ -438,15 +445,18 @@ function animateElo(container, root, style, state, force = false, period = 'allt
     // Wechseln die Stats (All-Time/Season/Session), bevor die Animation fertig wäre, startet sie erst nach dem Wechsel;
     // bis dahin bleibt alles auf dem alten Stand
     // Gestartet wird erst 1 s, nachdem die neuen Stats fertig eingerollt sind (520 ms + 70 ms Versatz je Feld)
+    // Wechselt der Zeitraum gerade jetzt (z. B. das erste Session-Spiel bringt „Session“ dazu), zählt das auch als Wechsel.
+    // Ohne wechselnde Stats im Overlay (oder in der Editor-Vorschau) wird nicht gewartet.
     let wait = 0;
-    if (availablePeriods(style, state).length > 1) {
+    if (!noWait && availablePeriods(style, state).length > 1 && root.querySelector('[data-period]')) {
       const ms = cycleMs(style);
       const since = Date.now() % ms;
       const left = ms - since;
-      if (since < SETTLE_MS) wait = SETTLE_MS - since;
+      if (switched || since < SETTLE_MS) wait = SETTLE_MS - (switched ? 0 : since);
       else if (left < COUNT_DELAY_MS + duration + 150) wait = left + SETTLE_MS;
     }
-    anim = { prev, now, eloChanged, newGame, recordUp, statsUp, prevMatches, matches, matchId: matches[0]?.matchId, duration, startedAt: performance.now() + wait };
+    const startedAt = waiting ? old.startedAt : performance.now() + wait;
+    anim = { prev, now, eloChanged, newGame, recordUp, statsUp, prevMatches, matches, matchId: matches[0]?.matchId, duration, startedAt };
     container.__fwAnim = anim;
   }
 
@@ -482,7 +492,7 @@ function animateElo(container, root, style, state, force = false, period = 'allt
     if (newTarget !== null) newNum.textContent = String(Math.round(newTarget * k));
     if (statsUp) {
       // Der gerade sichtbare Zeitraum zählt von seinem alten zu seinem neuen Wert
-      const shown = { ...prev.stats };
+      const shown = { ...(container.__fwShown?.stats ?? prev.stats) };
       for (const [type, key, format] of STAT_FIELDS) {
         const node = nodes[`stat-${type}`];
         const x = node?.dataset.period;
@@ -614,7 +624,13 @@ export function renderOverlay(container, overlay, state, options = {}) {
   const { style } = overlay;
   loadFont(style.fontFamily);
 
-  const period = statsPeriod(style, state);
+  let period = statsPeriod(style, state);
+  // Zählt gerade eine neue-Spiel-Animation, wechseln die Stats erst danach (bei kurzen Wechselzeiten passt sie sonst nicht dazwischen)
+  const a = container.__fwAnim;
+  const t = performance.now();
+  const countingUntil = a && t >= a.startedAt && t < a.startedAt + COUNT_DELAY_MS + a.duration ? a.startedAt + COUNT_DELAY_MS + a.duration : 0;
+  const hold = !!countingUntil && container.__fwPeriod !== undefined && container.__fwPeriod !== period && availablePeriods(style, state).includes(container.__fwPeriod);
+  if (hold) period = container.__fwPeriod;
   // Die Werte, die gerade zu sehen sind (All-Time ggf. noch auf dem alten Stand)
   const shownBefore = container.__fwLastState;
   const realState = state;
@@ -626,7 +642,8 @@ export function renderOverlay(container, overlay, state, options = {}) {
   clearTimeout(container.__fwTimer);
   if (availablePeriods(style, state).length > 1) {
     const ms = cycleMs(style);
-    container.__fwTimer = setTimeout(() => (redraw ? redraw() : renderOverlay(container, overlay, realState, options)), ms - (Date.now() % ms) + 20);
+    const next = hold ? countingUntil - t + 20 : ms - (Date.now() % ms) + 20;
+    container.__fwTimer = setTimeout(() => (redraw ? redraw() : renderOverlay(container, overlay, realState, options)), next);
   }
   const rolled = [];
 
@@ -676,7 +693,7 @@ export function renderOverlay(container, overlay, state, options = {}) {
   // Kommt der Match-MVP erst später (Kasten schon da), fällt die Krone trotzdem auf den Kasten statt aufzuploppen
   const lateCrowns = lateMvps(container, style, state, !!options.forceMotion);
   container.replaceChildren(root);
-  animateElo(container, root, style, state, !!options.forceMotion, period);
+  animateElo(container, root, style, state, !!options.forceMotion, period, { switched: animate, noWait: !!options.noWait });
   // Fällt gerade eine Krone (später gemeldeter MVP), läuft das Fallen nach einem Neuzeichnen an derselben Stelle weiter
   const now = performance.now();
   const recentIds = (state?.recentMatches ?? []).map((m) => m.matchId);

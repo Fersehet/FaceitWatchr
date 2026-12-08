@@ -106,10 +106,10 @@ export function showAnimationPreview(anchor, overlay, state, title) {
     delete stage.__fwAnim;
     delete stage.__fwAllTime;
     delete stage.__fwLastState;
-    renderOverlay(stage, demo, before, { forceMotion: true });
+    renderOverlay(stage, demo, before, { forceMotion: true, noWait: true });
     // Jede Runde ein neues Spiel: mal Sieg, mal Niederlage, mit anderer Elo
     const after = withOneGame(before);
-    timer = setTimeout(() => renderOverlay(stage, demo, after, { forceMotion: true }), 900);
+    timer = setTimeout(() => renderOverlay(stage, demo, after, { forceMotion: true, noWait: true }), 900);
   };
   run();
   const loop = setInterval(run, 6500);
