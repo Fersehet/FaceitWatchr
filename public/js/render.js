@@ -388,6 +388,9 @@ const STAT_FIELDS = [
   ['adr', 'adr', (v) => v.toFixed(1)],
 ];
 
+/** Ende einer neue-Spiel-Animation: Kästen und Zahlen können getrennte Uhren haben (Nachzügler-Stand mitten im Zählen) */
+const animEnd = (a) => Math.max(a.startedAt + COUNT_DELAY_MS + a.duration, a.numStartedAt + COUNT_DELAY_MS + a.numDuration);
+
 function animateElo(container, root, style, state, force = false, period = 'alltime', { switched = false, noWait = false } = {}) {
   cancelAnimationFrame(container.__fwRaf);
   const p = state?.player;
@@ -404,7 +407,7 @@ function animateElo(container, root, style, state, force = false, period = 'allt
   }
 
   let anim = container.__fwAnim;
-  const running = !!anim && performance.now() - anim.startedAt < COUNT_DELAY_MS + anim.duration;
+  const running = !!anim && performance.now() < animEnd(anim);
   // Im Editor ausgeschaltet: eine laufende Animation sofort beenden (das neu gezeichnete Overlay zeigt schon die Endwerte)
   if (style.animateElo === false) {
     container.__fwValues = now;
@@ -425,7 +428,7 @@ function animateElo(container, root, style, state, force = false, period = 'allt
     const waiting = same && performance.now() < old.startedAt + COUNT_DELAY_MS;
     const prev = waiting ? old.prev : running && container.__fwShown ? container.__fwShown : container.__fwValues;
     const prevMatches = waiting ? old.prevMatches : container.__fwRecent;
-    // Läuft sie schon, zählen Bilanz und Stats von den gezeigten Werten weiter (der Kasten ist schon da)
+    // Zählt sie schon, laufen Kästen und Krone auf ihrer Uhr weiter; nur die Zahlen zählen von den gezeigten Werten neu
     const carry = same && !waiting && old.newGame;
     container.__fwValues = now;
     container.__fwRecent = matches;
@@ -438,7 +441,7 @@ function animateElo(container, root, style, state, force = false, period = 'allt
     const recordUp = (newGame || carry) && !!now && !!prev && prev.wins != null && now.wins + now.losses > prev.wins + prev.losses && now.wins >= prev.wins && now.losses >= prev.losses;
     // Die angezeigten Stats (z. B. Session WR, K/D, Matches) zählen nur bei einem neuen Spiel und nur im selben Zeitraum mit
     const statsUp = (newGame || carry || !!container.__fwCountStats) && !!prev?.stats?.alltime && !!now?.stats && PERIODS.some((x) => STAT_FIELDS.some(([, key]) => prev.stats[x]?.[key] !== now.stats[x]?.[key]));
-    if (!enabled || (!eloChanged && !newGame && !recordUp && !statsUp)) return;
+    if (!enabled || (!eloChanged && !newGame && !recordUp && !statsUp && !carry)) return;
     // Etwas Zeit pro Elo-Punkt, damit kleine Änderungen nicht hetzen und große nicht ewig dauern
     const duration = 1200 + Math.min(eloChanged ? Math.abs(now.elo - prev.elo) : 0, 60) * 15;
     container.__fwShown = { ...prev };
@@ -448,19 +451,23 @@ function animateElo(container, root, style, state, force = false, period = 'allt
     // Wechselt der Zeitraum gerade jetzt (z. B. das erste Session-Spiel bringt „Session“ dazu), zählt das auch als Wechsel.
     // Ohne wechselnde Stats im Overlay (oder in der Editor-Vorschau) wird nicht gewartet.
     let wait = 0;
-    if (!noWait && availablePeriods(style, state).length > 1 && root.querySelector('[data-period]')) {
+    if (!noWait && !waiting && !carry && availablePeriods(style, state).length > 1 && root.querySelector('[data-period]')) {
       const ms = cycleMs(style);
       const since = Date.now() % ms;
       const left = ms - since;
       if (switched || since < SETTLE_MS) wait = SETTLE_MS - (switched ? 0 : since);
       else if (left < COUNT_DELAY_MS + duration + 150) wait = left + SETTLE_MS;
     }
-    const startedAt = waiting ? old.startedAt : performance.now() + wait;
-    anim = { prev, now, eloChanged, newGame, recordUp, statsUp, prevMatches, matches, matchId: matches[0]?.matchId, duration, startedAt };
+    const startedAt = waiting || carry ? old.startedAt : performance.now() + wait;
+    anim = carry
+      ? { prev, now, eloChanged, newGame: old.newGame, recordUp: recordUp || old.recordUp, statsUp: statsUp || old.statsUp, prevMatches: old.prevMatches, rowPrev: old.rowPrev,
+          matches, matchId: matches[0]?.matchId, duration: old.duration, startedAt, numStartedAt: performance.now() - COUNT_DELAY_MS, numDuration: duration, boxFrom: container.__fwShown?.box ?? 0 }
+      : { prev, now, eloChanged, newGame, recordUp, statsUp, prevMatches, rowPrev: prev, matches, matchId: matches[0]?.matchId, duration, startedAt, numStartedAt: startedAt, numDuration: duration, boxFrom: 0 };
+    if (carry) container.__fwShown = { ...prev, box: anim.boxFrom };
     container.__fwAnim = anim;
   }
 
-  const { prev, now: target, eloChanged, newGame, recordUp, statsUp, prevMatches, duration } = anim;
+  const { prev, rowPrev, now: target, eloChanged, newGame, recordUp, statsUp, prevMatches, duration, boxFrom } = anim;
   const nodes = Object.fromEntries([...root.querySelectorAll('[data-fw]')].map((n) => [n.dataset.fw, n]));
   // Zahl im neuen Kasten zählt von 0 bis zur Elo-Änderung des Spiels
   const newBox = newGame ? nodes.recent?.children[0] : null;
@@ -489,7 +496,11 @@ function animateElo(container, root, style, state, force = false, period = 'allt
       if (nodes.down) nodes.down.textContent = parts.down;
       if (nodes.up) nodes.up.textContent = parts.up;
     }
-    if (newTarget !== null) newNum.textContent = String(Math.round(newTarget * k));
+    if (newTarget !== null) {
+      const box = boxFrom + (newTarget - boxFrom) * k;
+      container.__fwShown = { ...container.__fwShown, box };
+      newNum.textContent = String(Math.round(box));
+    }
     if (statsUp) {
       // Der gerade sichtbare Zeitraum zählt von seinem alten zu seinem neuen Wert
       const shown = { ...(container.__fwShown?.stats ?? prev.stats) };
@@ -511,7 +522,7 @@ function animateElo(container, root, style, state, force = false, period = 'allt
       if (nodes.losses) nodes.losses.textContent = `${losses}L`;
     }
   };
-  const progress = () => Math.max(0, Math.min(1, (performance.now() - anim.startedAt - COUNT_DELAY_MS) / duration));
+  const progress = () => Math.max(0, Math.min(1, (performance.now() - anim.numStartedAt - COUNT_DELAY_MS) / anim.numDuration));
 
   // Bis zum Start den alten Stand zeigen (und bei einem Neuzeichnen mittendrin dort weitermachen)
   draw(progress());
@@ -520,7 +531,7 @@ function animateElo(container, root, style, state, force = false, period = 'allt
   const timing = { duration, delay: COUNT_DELAY_MS - (performance.now() - anim.startedAt), easing: EASE_COUNT, fill: 'backwards' };
   if (recordUp) {
     // Kurzes Aufleuchten an der Zahl, die sich geändert hat (bei Sieg und Niederlage zugleich an beiden)
-    for (const [node, before, after, color] of [[nodes.wins, prev.wins, target.wins, style.positiveColor], [nodes.losses, prev.losses, target.losses, style.negativeColor]]) {
+    for (const [node, before, after, color] of [[nodes.wins, rowPrev.wins, target.wins, style.positiveColor], [nodes.losses, rowPrev.losses, target.losses, style.negativeColor]]) {
       if (!node || after <= before) continue;
       node.animate(
         [
@@ -561,7 +572,7 @@ function animateElo(container, root, style, state, force = false, period = 'allt
     }
   }
 
-  // Zahlen und Balken laufen auf derselben Uhr wie die Kästen
+  // Zahlen und Balken laufen auf ihrer Uhr (sonst dieselbe wie die der Kästen)
   const step = () => {
     const t = progress();
     draw(t);
@@ -628,7 +639,7 @@ export function renderOverlay(container, overlay, state, options = {}) {
   // Zählt gerade eine neue-Spiel-Animation, wechseln die Stats erst danach (bei kurzen Wechselzeiten passt sie sonst nicht dazwischen)
   const a = container.__fwAnim;
   const t = performance.now();
-  const countingUntil = a && t >= a.startedAt && t < a.startedAt + COUNT_DELAY_MS + a.duration ? a.startedAt + COUNT_DELAY_MS + a.duration : 0;
+  const countingUntil = a && t >= a.startedAt && t < animEnd(a) ? animEnd(a) : 0;
   const hold = !!countingUntil && container.__fwPeriod !== undefined && container.__fwPeriod !== period && availablePeriods(style, state).includes(container.__fwPeriod);
   if (hold) period = container.__fwPeriod;
   // Die Werte, die gerade zu sehen sind (All-Time ggf. noch auf dem alten Stand)
