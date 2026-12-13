@@ -130,6 +130,11 @@ const BACKFILL_PAUSE_MS = 5 * 60_000;
 /** So oft ohne Scoreboard von Faceit, dann wird das Match nicht mehr nachgeladen */
 const BACKFILL_MAX_MISSES = 3;
 
+/** Die Maps eines Matches als einzelne Spiele: ein Best-of-3 sind 2 oder 3, jedes andere Match eins */
+function singleMaps(m: MatchResult): Pick<MatchResult, 'result' | 'kills' | 'deaths' | 'hsPercent' | 'adr'>[] {
+  return m.maps && m.maps.length > 1 ? m.maps : [m];
+}
+
 /** Match ohne Elo (Liga, Turnier, Hub), gespeichert bevor alle Maps gelesen wurden: kann ein Best-of-3 sein, von dem nur Map 1 da ist */
 function needsMaps(m: MatchResult): boolean {
   return m.ranked === false && m.mapCount === undefined;
@@ -250,8 +255,8 @@ export class Tracker extends EventEmitter {
       playerId: player.playerId,
       startedAt: iso,
       startElo,
-      startMatches: Math.max(0, player.matches - played.length),
-      startWins: player.wins - played.filter((m) => m.result === 'W').length,
+      startMatches: Math.max(0, player.matches - played.flatMap(singleMaps).length),
+      startWins: player.wins - played.flatMap(singleMaps).filter((m) => m.result === 'W').length,
       custom: true,
     });
     this.state.session = this.sessionStats(player);
@@ -301,7 +306,8 @@ export class Tracker extends EventEmitter {
       session = this.newSession(player);
       this.saveSession(session);
     }
-    const played = this.sessionMatches(player.playerId, session.startedAt);
+    // Heute zählt jede Map eines Best-of-3 als eigenes Spiel (2:1 = 2 Siege, 1 Niederlage)
+    const played = this.sessionMatches(player.playerId, session.startedAt).flatMap(singleMaps);
     const matches = played.length;
     const wins = played.filter((m) => m.result === 'W').length;
     return {
@@ -753,7 +759,8 @@ export class Tracker extends EventEmitter {
   }
 
   private savedAverages(playerId: string, since: string): Pick<SeasonStats, 'kd' | 'hsPercent' | 'adr'> {
-    const played = this.sessionMatches(playerId, since, 5000);
+    // Jede Map einzeln (wie die Session-Bilanz)
+    const played = this.sessionMatches(playerId, since, 5000).flatMap(singleMaps);
     if (!played.length) return { kd: null, hsPercent: null, adr: null };
     const kills = played.reduce((sum, m) => sum + m.kills, 0);
     const deaths = played.reduce((sum, m) => sum + m.deaths, 0);
