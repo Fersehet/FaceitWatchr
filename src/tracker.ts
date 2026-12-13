@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { LEVEL_THRESHOLDS, levelForElo, type MatchMapsUpdate, type MatchResult, type PlayerSnapshot, type RecentMatch, type ScoreboardTeam, type StatsSource } from './faceit/types.ts';
+import { LEVEL_THRESHOLDS, levelForElo, roundsOfScore, type MatchMapsUpdate, type MatchResult, type PlayerSnapshot, type RecentMatch, type ScoreboardTeam, type StatsSource } from './faceit/types.ts';
 import type { Storage } from './storage/storage.ts';
 
 /** Beginn der aktuellen FACEIT-Season (Season 9), solange im Editor kein eigenes Datum gesetzt ist. */
@@ -150,8 +150,14 @@ function gamesOf(m: MatchResult): MatchResult[] {
     .reverse();
 }
 
+/** Endstand einer Serie (gewonnene Maps, z. B. "2 / 1"), nicht von Runden */
+function isSeriesScore(score: string): boolean {
+  const parts = score.split('/').map((x) => Number.parseInt(x.trim(), 10));
+  return parts.length === 2 && parts.every((x) => x >= 0 && x <= 3);
+}
+
 /** Die Maps eines Matches als einzelne Spiele: ein Best-of-3 sind 2 oder 3, jedes andere Match eins */
-function singleMaps(m: MatchResult): Pick<MatchResult, 'result' | 'kills' | 'deaths' | 'hsPercent' | 'adr' | 'score'>[] {
+function singleMaps(m: MatchResult): Pick<MatchResult, 'result'>[] {
   return m.maps && m.maps.length > 1 ? m.maps : [m];
 }
 
@@ -785,30 +791,24 @@ export class Tracker extends EventEmitter {
   }
 
   private savedAverages(playerId: string, since: string): Pick<SeasonStats, 'kd' | 'hsPercent' | 'adr'> {
-    // Jede Map einzeln (wie die Session-Bilanz)
-    const played = this.sessionMatches(playerId, since, 5000).flatMap(singleMaps);
+    // Über die Matches selbst (ein Best-of-3 mit seinen Summen über alle Maps): K/D = Kills durch Tode,
+    // HS % = Kopfschüsse durch Kills, echte ADR = Schaden durch Runden. So zeigt eine Session mit nur einem Match
+    // genau dessen Werte
+    const played = this.sessionMatches(playerId, since, 5000);
     if (!played.length) return { kd: null, hsPercent: null, adr: null };
     const kills = played.reduce((sum, m) => sum + m.kills, 0);
     const deaths = played.reduce((sum, m) => sum + m.deaths, 0);
-    // Echte ADR: Schaden aller Maps durch alle Runden (eine lange Map zählt mehr als eine kurze), wie im Match selbst.
-    // HS % ebenso nach Kills gewichtet
+    const headshots = played.reduce((sum, m) => sum + (m.headshots ?? (m.hsPercent * m.kills) / 100), 0);
     const withAdr = played.filter((m) => m.adr !== null);
-    // Runden aus dem Endstand ("13 / 9"); unlesbar oder unter 13 (z. B. "2 / 1" einer Serie ohne gelesene Maps):
-    // so viele wie im Schnitt der übrigen, sonst 24
-    const readRounds = (m: { score: string }) => {
-      const parts = m.score.split('/').map((x) => Number.parseInt(x.trim(), 10));
-      const sum = parts.length === 2 && parts.every((x) => x >= 0) ? parts[0] + parts[1] : 0;
-      return sum >= 13 ? sum : null;
-    };
-    const known = withAdr.map(readRounds).filter((r): r is number => r !== null);
+    // Runden: gespeichert, sonst aus dem Endstand. Ein Endstand wie "2 / 1" ist der einer Serie (ältere Matches):
+    // dann so viele Runden pro Map wie im Schnitt der übrigen; ganz ohne Angaben 24 pro Map
+    const known = withAdr.map((m) => m.rounds ?? (isSeriesScore(m.score) ? null : roundsOfScore(m.score))).filter((r): r is number => r != null);
     const usual = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 24;
-    const rounds = (m: { score: string }) => readRounds(m) ?? usual;
+    const rounds = (m: MatchResult) => m.rounds ?? (isSeriesScore(m.score) ? usual * (roundsOfScore(m.score) ?? 1) : (roundsOfScore(m.score) ?? usual));
     const adrRounds = withAdr.reduce((sum, m) => sum + rounds(m), 0);
     return {
       kd: Math.round((kills / Math.max(1, deaths)) * 100) / 100,
-      hsPercent: kills
-        ? Math.round(played.reduce((sum, m) => sum + m.hsPercent * m.kills, 0) / kills)
-        : Math.round(played.reduce((sum, m) => sum + m.hsPercent, 0) / played.length),
+      hsPercent: kills ? Math.round((headshots / kills) * 100) : Math.round(played.reduce((sum, m) => sum + m.hsPercent, 0) / played.length),
       adr: withAdr.length ? Math.round((withAdr.reduce((sum, m) => sum + m.adr! * rounds(m), 0) / adrRounds) * 10) / 10 : null,
     };
   }

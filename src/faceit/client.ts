@@ -1,4 +1,4 @@
-import { rating1, type EloAfterMatch, type MatchDetails, type MatchMap, type MatchMapsUpdate, type MatchRecord, type PlayerSnapshot, type ScoreboardPlayer, type ScoreboardTeam, type StatsSource } from './types.ts';
+import { rating1, roundsOfScore, type EloAfterMatch, type MatchDetails, type MatchMap, type MatchMapsUpdate, type MatchRecord, type PlayerSnapshot, type ScoreboardPlayer, type ScoreboardTeam, type StatsSource } from './types.ts';
 
 const BASE_URL = 'https://open.faceit.com/data/v4';
 const GAME = 'cs2';
@@ -115,14 +115,18 @@ export class FaceitClient implements StatsSource {
     const pageSize = 100;
     let kills = 0, deaths = 0, headshots = 0, hsSum = 0, adrSum = 0, adrWeight = 0, found = 0;
     try {
-      // Weiterblättern, bis jedes Match gefunden ist (bei Best-of-3 gibt es mehr Zeilen als Matches)
-      for (let offset = 0; offset < 2000 && perMatch.size < ids.size; offset += pageSize) {
+      // Neueste Zeilen zuerst. Weiterblättern, solange die Seite noch Zeilen dieser Matches hatte: so kommen auch die
+      // restlichen Maps eines Best-of-3, das über eine Seitengrenze geht. Hatte eine Seite keine mehr und wurde schon
+      // etwas gefunden, liegt der Rest vor dem Zeitraum (z. B. ein Match ohne Stats bei Faceit): aufhören
+      for (let offset = 0; offset < 2000; offset += pageSize) {
         const page = await this.get<any>(`/players/${playerId}/games/${GAME}/stats?offset=${offset}&limit=${pageSize}`);
         const items: any[] = page.items ?? [];
+        let hits = 0;
         for (const item of items) {
           const s = item.stats ?? item;
           const id = String(s['Match Id'] ?? '');
           if (!ids.has(id)) continue;
+          hits += 1;
           found += 1;
           const games = perMatch.get(id) ?? { maps: 0, wins: 0 };
           games.maps += 1;
@@ -137,12 +141,13 @@ export class FaceitClient implements StatsSource {
           const adr = num(s['ADR']);
           if (adr !== null) {
             // ADR nach Runden gewichtet, damit kurze Matches nicht genauso zählen wie lange
-            const rounds = num(s['Rounds']) ?? 1;
+            const rounds = num(s['Rounds']) ?? roundsOfScore(s['Score']) ?? 24;
             adrSum += adr * rounds;
             adrWeight += rounds;
           }
         }
         if (items.length < pageSize) break;
+        if (!hits && found) break;
       }
     } catch {
       // Abbruch mittendrin: lieber gar keine Maps zählen als nur einen Teil
@@ -284,7 +289,7 @@ export function pickFrameUrl(value: unknown): string {
 
 /** Beide Teams mit allen Spielern aus /matches/{id}/stats, das Team des Spielers zuerst, Spieler nach Kills. */
 function scoreboardOf(round: any, playerId: string): ScoreboardTeam[] {
-  const rounds = num(round?.round_stats?.Rounds);
+  const rounds = num(round?.round_stats?.Rounds) ?? roundsOfScore(round?.round_stats?.Score);
   const teams: ScoreboardTeam[] = (round?.teams ?? []).map((t: any) => ({
     name: String(t.team_stats?.Team ?? t.team_id ?? ''),
     score: num(t.team_stats?.['Final Score']),
@@ -383,6 +388,8 @@ export function matchFromStats(stats: any, playerId: string, seriesWon: boolean 
       kd: num(s['K/D Ratio']) ?? 0, adr: num(s['ADR']), hsPercent: num(s['Headshots %']) ?? 0, mvps: num(s['MVPs']),
       rating: scoreboard.flatMap((t) => t.players).find((p) => p.playerId === playerId)?.rating ?? null,
       scoreboard,
+      headshots: num(s['Headshots']) ?? Math.round(((num(s['Headshots %']) ?? 0) * (num(s['Kills']) ?? 0)) / 100),
+      rounds: num(round.round_stats?.Rounds) ?? roundsOfScore(round.round_stats?.Score),
     };
     return { map, round, players, nickname: String(me.nickname ?? '') };
   });
@@ -399,8 +406,7 @@ export function matchFromStats(stats: any, playerId: string, seriesWon: boolean 
   const ownKey = (id: string) => [...sides.entries()].find(([, side]) => side.ids.has(id))?.[0];
   for (const { round } of maps) {
     // Fehlt die Rundenzahl, aus dem Endstand der Map (z. B. "13 / 9")
-    const fromScore = String(round.round_stats?.Score ?? '').split('/').map((x) => Number.parseInt(x.trim(), 10));
-    const roundCount = num(round.round_stats?.Rounds) ?? (fromScore.length === 2 && fromScore.every((x) => x >= 0) ? fromScore[0] + fromScore[1] : null);
+    const roundCount = num(round.round_stats?.Rounds) ?? roundsOfScore(round.round_stats?.Score);
     for (const t of round.teams ?? []) {
       const ids = (t.players ?? []).map((p: any) => String(p.player_id ?? ''));
       const key = ids.map(ownKey).find(Boolean) ?? String(t.team_id ?? sides.size);
@@ -438,6 +444,9 @@ export function matchFromStats(stats: any, playerId: string, seriesWon: boolean 
     matchMvp: me.kills >= top,
     scoreboard,
     rating: me.rating,
+    headshots: Math.round(ownSide.totals.get(playerId)?.headshots ?? 0),
+    // Runden aller Maps; fehlt sie auf einer Map, unbekannt
+    rounds: maps.every((m) => m.map.rounds != null) ? maps.reduce((sum, m) => sum + m.map.rounds!, 0) : null,
     mapCount: maps.length,
     maps: maps.map((m) => m.map),
   };
