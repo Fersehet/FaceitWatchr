@@ -70,6 +70,8 @@ export interface EloChartPoint {
   estimated: boolean;
   /** false = Match ohne Elo (Hub, Turnier, …), change ist dann 0 */
   ranked: boolean;
+  /** Elo versteckt (Placement vor der Freigabe oder im Editor auf „-“): change 0, zählt nicht in den Ø pro Match */
+  hidden?: boolean;
 }
 
 /** Matches ohne Elo (Hubs, Turniere, Ligen, Customs) zählen überall mit, ändern aber die Elo nicht. Alte Matches ohne Angabe = mit Elo. */
@@ -393,12 +395,13 @@ export class Tracker extends EventEmitter {
       const ranked = isRanked(m);
       const hidden = (!!m.placement || !!m.eloHidden) && m.eloChange === null;
       const change = ranked && !hidden ? (m.eloChange ?? (m.result === 'W' ? typical : -typical)) : 0;
-      points.unshift({ matchId: m.matchId, finishedAt: m.finishedAt, result: m.result, map: m.map, elo, change, estimated: ranked && !hidden && (m.eloChange === null || !!m.eloEstimated), ranked });
+      points.unshift({ matchId: m.matchId, finishedAt: m.finishedAt, result: m.result, map: m.map, elo, change, estimated: ranked && !hidden && (m.eloChange === null || !!m.eloEstimated), ranked, ...(hidden ? { hidden } : {}) });
       elo -= change;
     }
     points.unshift({ matchId: '', finishedAt: '', result: null, map: '', elo, change: 0, estimated: false, ranked: true });
     const matches = points.length - 1;
-    const eloMatches = points.filter((p) => p.result && p.ranked).length;
+    // Ø Elo pro Match nur über Matches mit Elo: ohne Hub/Liga und ohne versteckte (Placements ohne Elo)
+    const eloMatches = points.filter((p) => p.result && p.ranked && !p.hidden).length;
     const change = player.elo - elo;
     const values = points.map((p) => p.elo);
     const next = LEVEL_THRESHOLDS.find((min) => min > player.elo);
