@@ -285,15 +285,22 @@ function renderRecentElo() {
   if (list.contains(document.activeElement)) return;
   list.replaceChildren();
   for (const m of state?.recentMatches ?? []) {
-    // Ohne Match oder eine Map eines Best-of-3 (Ligen haben keine Elo zum Eintragen)
-    if (!m.matchId || m.matchId.includes('#')) continue;
+    if (!m.matchId) continue;
+    // Eine Map eines Best-of-3: wird wie im Overlay gezeigt, aber ohne Eingabe (Ligen haben keine Elo, gespeichert ist nur die ganze Serie)
+    const mapBox = m.matchId.includes('#');
     const li = document.createElement('li');
     const res = Object.assign(document.createElement('span'), { className: `res ${m.result}`, textContent: m.result });
     const date = m.finishedAt ? new Date(m.finishedAt).toLocaleString(locale(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
     const info = Object.assign(document.createElement('span'), { className: 'info' });
-    setText(info, (l) => [m.map.split(',').map((one) => one.trim().replace(/^de_/, '')).join(' · '), date, m.ranked === false ? t('noElo', null, l) : ''].filter(Boolean).join(' · ') + (m.mvp ? ' 👑' : ''));
+    setText(info, (l) => [mapBox ? t('mapNo', { n: m.matchId.split('#')[1] }, l) : '', m.map.split(',').map((one) => one.trim().replace(/^de_/, '')).join(' · '), date, m.ranked === false ? t('noElo', null, l) : ''].filter(Boolean).join(' · ') + (m.mvp ? ' 👑' : ''));
     const amount = m.eloChange == null ? '' : String(Math.abs(m.eloChange));
     const field = Object.assign(document.createElement('input'), { type: 'number', min: 0, max: 100, step: 1 });
+    if (mapBox) {
+      Object.assign(field, { value: amount, disabled: true, title: t('noElo') });
+      li.append(res, info, field);
+      list.appendChild(li);
+      continue;
+    }
     // Geschätzt: nur als Platzhalter zeigen, damit klar ist, dass noch nichts eingetragen wurde
     if (m.estimated) {
       field.placeholder = amount;
