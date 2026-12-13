@@ -3,7 +3,22 @@ import { LEVEL_THRESHOLDS, levelForElo, roundsOfScore, type MatchMapsUpdate, typ
 import type { Storage } from './storage/storage.ts';
 
 /** Beginn der aktuellen FACEIT-Season (Season 9), solange im Editor kein eigenes Datum gesetzt ist. */
-const DEFAULT_SEASON_START = '2026-08-05';
+const DEFAULT_SEASON_START = '2026-12-09';
+/**
+ * Bekannte Season-Starts bei Faceit (CS2). Faceits Data API meldet den Reset nicht: während der 10 Placement-Matches
+ * liefert sie weiter die alte Elo. Ist einer dieser Zeitpunkte vorbei, beginnt die Season dort automatisch
+ * (mit Kalibrierung), außer im Editor steht schon ein späteres Datum. Season 10: 9. Dezember 2026, 13:00 MEZ.
+ */
+const SEASON_STARTS = ['2026-12-09T12:00:00.000Z'];
+/** Kurz nach einem bekannten Season-Start: ein Elo-Sprung ist dann die Freigabe nach den Placements, kein neuer Reset */
+function nearKnownStart(): boolean {
+  const start = SEASON_STARTS.filter((x) => Date.parse(x) <= Date.now()).at(-1);
+  return !!start && Date.now() - Date.parse(start) < SAME_SEASON_MS;
+}
+/** Placement-Matches zu Season-Beginn, während derer Faceit die Elo versteckt */
+const PLACEMENTS = 10;
+/** Ein Reset so kurz nach einem bekannten Season-Start gehört noch zu dieser Season */
+const SAME_SEASON_MS = 14 * 24 * 3600_000;
 
 export interface Session {
   /** Gehört die Session zu einem anderen Spieler (z. B. Demo → echter Account), wird neu gestartet. */
@@ -144,7 +159,9 @@ function gamesOf(m: MatchResult): MatchResult[] {
       return {
         ...m, matchId: `${m.matchId}#${i + 1}`, result: one.result, map: one.map,
         matchMvp: mine ? kills.every((p) => p.kills <= mine.kills) : false,
-        eloChange: m.ranked === false ? 0 : m.eloChange,
+        // Elo-Änderung nur einmal (bei der letzten Map), sonst zählte sie pro Map
+        eloChange: m.ranked === false || i < m.maps!.length - 1 ? 0 : m.eloChange,
+        eloEstimated: m.ranked === false || i < m.maps!.length - 1 ? false : m.eloEstimated,
       };
     })
     .reverse();
@@ -302,8 +319,11 @@ export class Tracker extends EventEmitter {
       player.avatarFrame = await this.avatarFrame(player.playerId);
       const previous = this.storage.latestSnapshot(player.playerId);
       this.storage.saveSnapshot(player);
+      this.applyKnownSeason(player.playerId);
       const newRanked = await this.recordNewMatches(previous, player);
-      this.detectSeasonReset(previous, player, newRanked);
+      // Nach den Placements zeigt Faceit die neue Elo: die Änderung auf die 10 Matches verteilen (kein neuer Season-Reset)
+      // Solange Placements offen sind, ist ein Elo-Sprung ihre Auflösung, kein neuer Reset
+      if (!this.settlePlacements(player) && !this.placementsOpen() && !nearKnownStart()) this.detectSeasonReset(previous, player, newRanked);
       this.state.recentMatches = await this.recentMatches(player);
       this.useNewestElo(player);
       this.state.player = player;
@@ -366,10 +386,12 @@ export class Tracker extends EventEmitter {
     const typical = this.typicalElo(player.playerId);
     const points: EloChartPoint[] = [];
     let elo = player.elo;
-    for (const m of this.storage.listMatches(player.playerId, count)) {
+    // Ein Best-of-3 bekommt einen Punkt pro Map (wie die Kästen „Letzte Matches“)
+    for (const m of this.storage.listMatches(player.playerId, count).flatMap(gamesOf).slice(0, count)) {
       const ranked = isRanked(m);
-      const change = ranked ? (m.eloChange ?? (m.result === 'W' ? typical : -typical)) : 0;
-      points.unshift({ matchId: m.matchId, finishedAt: m.finishedAt, result: m.result, map: m.map, elo, change, estimated: ranked && (m.eloChange === null || !!m.eloEstimated), ranked });
+      const hidden = !!m.placement && m.eloChange === null;
+      const change = ranked && !hidden ? (m.eloChange ?? (m.result === 'W' ? typical : -typical)) : 0;
+      points.unshift({ matchId: m.matchId, finishedAt: m.finishedAt, result: m.result, map: m.map, elo, change, estimated: ranked && !hidden && (m.eloChange === null || !!m.eloEstimated), ranked });
       elo -= change;
     }
     points.unshift({ matchId: '', finishedAt: '', result: null, map: '', elo, change: 0, estimated: false, ranked: true });
@@ -447,7 +469,11 @@ export class Tracker extends EventEmitter {
         if (isKnown(d.matchId)) continue;
         if (isRanked(d)) newRanked++;
         const match: MatchResult = { ...d, avatar: player.avatar, avatarFrame: player.avatarFrame, eloBefore: null, eloAfter: null, eloChange: null, level: player.level };
-        if (!isRanked(d)) {
+        if (isRanked(d) && this.isPlacement(player.playerId, d.finishedAt, player.elo)) {
+          // Placement: Faceit versteckt die Elo, warten bringt nichts. Sofort zeigen, die Elo kommt nach dem zehnten
+          match.placement = true;
+          this.publish(match, !!previous);
+        } else if (!isRanked(d)) {
           // Ohne Elo steht die Änderung sofort fest: 0
           match.eloChange = 0;
           this.publish(match, !!previous);
@@ -680,7 +706,8 @@ export class Tracker extends EventEmitter {
   private async recentMatches(player: PlayerSnapshot): Promise<RecentMatch[]> {
     const count = Math.max(player.recentResults.length, 5);
     const stored = this.storage.listMatches(player.playerId, count);
-    const missing = stored.filter((m) => isRanked(m) && m.eloChange === null);
+    // Placements ohne Elo bleiben versteckt, bis die Elo nach dem zehnten verteilt wird
+    const missing = stored.filter((m) => isRanked(m) && m.eloChange === null && !m.placement);
     const key = missing.map((m) => m.matchId).join();
     const due = key !== this.eloLookup.key || Date.now() - this.eloLookup.at > ELO_RETRY_MS;
     if (missing.length && this.source.fetchEloHistory && due) {
@@ -715,11 +742,12 @@ export class Tracker extends EventEmitter {
     // Matches ohne Elo (z. B. vor dem ersten Start gespielt) bekommen einen Schätzwert
     const typical = this.typicalElo(player.playerId);
     await this.fillMatchMvp(stored);
-    const recent: RecentMatch[] = games.slice(0, count).map(({ matchId, result, eloChange, eloEstimated, matchMvp, ranked, map, finishedAt }) => ({
+    const recent: RecentMatch[] = games.slice(0, count).map(({ matchId, result, eloChange, eloEstimated, matchMvp, ranked, map, finishedAt, placement }) => ({
       matchId,
       result,
-      eloChange: ranked === false ? 0 : (eloChange ?? (result === 'W' ? typical : -typical)),
-      estimated: ranked !== false && (eloChange === null || !!eloEstimated),
+      // Placement-Match, solange Faceit die Elo versteckt: keine Zahl (–), nicht geschätzt
+      eloChange: ranked === false ? 0 : placement && eloChange === null ? null : (eloChange ?? (result === 'W' ? typical : -typical)),
+      estimated: ranked !== false && !(placement && eloChange === null) && (eloChange === null || !!eloEstimated),
       mvp: !!matchMvp,
       ranked: ranked !== false,
       map,
@@ -752,14 +780,147 @@ export class Tracker extends EventEmitter {
     this.state.seasonStart = now.slice(0, 10);
     this.storage.setSetting('seasonStart', this.state.seasonStart);
     this.storage.setSetting('seasonResetAt', now);
+    // Bezug für die Verteilung nach den Placements: die Elo nach dem Reset
+    this.storage.setSetting('placementEloBefore', String(player.elo));
+  }
+
+  /** Ist ein bekannter Season-Start vorbei und noch nicht übernommen: Season beginnt dort, mit Kalibrierung ab dann. */
+  private applyKnownSeason(playerId: string) {
+    // Demo-Daten haben keine echte Season
+    if (this.source.demo) return;
+    const start = SEASON_STARTS.filter((s) => Date.parse(s) <= Date.now()).at(-1);
+    if (!start) return;
+    const resetAt = this.storage.getSetting('seasonResetAt');
+    // Schon übernommen. Ein Reset bis 14 Tage danach ist dieselbe Season (z. B. ältere Version erkannte erst die Elo-Freigabe)
+    if (resetAt === start || (resetAt && resetAt > start && Date.parse(resetAt) - Date.parse(start) > SAME_SEASON_MS)) return;
+    // Ein eigenes, späteres Datum aus dem Editor bleibt
+    if (!resetAt && this.state.seasonStart > start.slice(0, 10)) return;
+    this.state.seasonStart = start.slice(0, 10);
+    this.storage.setSetting('seasonStart', this.state.seasonStart);
+    this.storage.setSetting('seasonResetAt', start);
+    this.state.season = null;
+    // Placements dieser Season schon verteilt: nur das Datum zurücksetzen, die Matches bleiben
+    if (this.storage.getSetting('placementsSettled') === start) return;
+    // Die Elo vor den Placements: der letzte Stand vor dem Season-Start (Faceit zeigt sie bis nach dem zehnten weiter an).
+    // Ohne Stand davor (z. B. erst danach eingerichtet) lässt sich nichts verteilen: Placements dann nicht nachbilden
+    const before = this.storage.eloHistory(playerId).filter((p) => p.takenAt < start).at(-1);
+    if (!before) {
+      this.storage.setSetting('placementsSettled', start);
+      return;
+    }
+    this.storage.setSetting('placementEloBefore', String(before.elo));
+    // Schon gespeicherte Placement-Matches (vor dieser Erkennung) haben geschätzte Elo: zurück auf „noch versteckt“
+    const placed = this.sessionMatches(playerId, start, 5000).filter(isRanked).sort((a, b) => a.finishedAt.localeCompare(b.finishedAt)).slice(0, PLACEMENTS);
+    for (const m of placed) {
+      if (m.eloChange !== null && !m.eloEstimated && m.eloBefore !== before.elo) continue;
+      Object.assign(m, { placement: true, eloChange: null, eloEstimated: false, eloBefore: null, eloAfter: null });
+      this.storage.saveMatch(m);
+    }
+  }
+
+  /** Placements der aktuellen Season noch nicht aufgelöst (Elo versteckt) */
+  private placementsOpen(): boolean {
+    const resetAt = this.storage.getSetting('seasonResetAt');
+    const before = Number(this.storage.getSetting('placementEloBefore'));
+    return !!resetAt && this.storage.getSetting('placementsSettled') !== resetAt && Number.isFinite(before) && before > 0;
+  }
+
+  /** Ob ein Matchmaking-Match zu Ende `finishedAt` eines der Placement-Matches ist: Elo noch versteckt und noch keine 10 seit dem Reset. */
+  private isPlacement(playerId: string, finishedAt: string, elo: number): boolean {
+    const resetAt = this.storage.getSetting('seasonResetAt');
+    if (!resetAt || finishedAt < resetAt || !this.placementsOpen()) return false;
+    // Zeigt Faceit schon eine andere Elo als vor dem Reset, sind die Placements vorbei
+    if (elo !== Number(this.storage.getSetting('placementEloBefore'))) return false;
+    const before = this.sessionMatches(playerId, resetAt, 5000).filter((m) => isRanked(m) && m.finishedAt < finishedAt);
+    return before.length < PLACEMENTS;
+  }
+
+  /**
+   * Nach den 10 Placement-Matches zeigt Faceit die neue Elo. Die Änderung gegenüber der Elo vor dem Reset wird auf die
+   * 10 Matches verteilt (Siege bringen gleich viel, wie Niederlagen kosten; geschätzt). Einmal pro Season.
+   */
+  private settlePlacements(player: PlayerSnapshot): boolean {
+    const resetAt = this.storage.getSetting('seasonResetAt');
+    if (!resetAt || this.storage.getSetting('placementsSettled') === resetAt) return false;
+    const ranked = this.sessionMatches(player.playerId, resetAt, 5000)
+      .filter(isRanked)
+      .sort((a, b) => a.finishedAt.localeCompare(b.finishedAt))
+      .slice(0, PLACEMENTS);
+    const placements = ranked;
+    if (placements.length < PLACEMENTS) return false;
+    // Ist unter den ersten 10 schon ein Match mit gemessener Elo, fehlen Placements (z. B. offline gespielt):
+    // keine echten Matches als Placements umschreiben, nur abschließen
+    if (ranked.some((m) => !m.placement && m.eloChange !== null && !m.eloEstimated)) {
+      this.storage.setSetting('placementsSettled', resetAt);
+      return false;
+    }
+    const before = Number(this.storage.getSetting('placementEloBefore'));
+    // Elo noch versteckt (Faceit zeigt weiter die alte): weiter warten
+    if (!Number.isFinite(before) || before <= 0 || player.elo === before) return false;
+    // Matches nach dem zehnten: ihre Elo gehört nicht zu den Placements. Enthält eins die Freigabe (Elo davor = alte Elo),
+    // ist seine Änderung der ganze Sprung: auf einen üblichen Wert schätzen
+    const later = this.sessionMatches(player.playerId, placements[placements.length - 1].finishedAt, 5000)
+      .filter((m) => isRanked(m) && !placements.some((p) => p.matchId === m.matchId));
+    // Noch wartende Matches danach (Freigabe kam zusammen mit ihnen): geschätzt, und nicht mehr auf die Elo warten
+    for (const p of this.pending) {
+      if (placements.some((x) => x.matchId === p.match.matchId)) continue;
+      p.match.eloBefore = player.elo;
+      later.push(p.match);
+    }
+    const typical = this.typicalElo(player.playerId);
+    for (const m of later) {
+      if (m.eloBefore !== before && m.eloChange !== null) continue;
+      m.eloChange = m.result === 'W' ? typical : -typical;
+      m.eloEstimated = true;
+      if (this.storage.hasMatch(m.matchId)) this.storage.saveMatch(m);
+    }
+    const total = player.elo - later.reduce((sum, m) => sum + (m.eloChange ?? 0), 0) - before;
+    const wins = placements.filter((m) => m.result === 'W').length;
+    const losses = placements.length - wins;
+    const per = wins !== losses ? total / (wins - losses) : Number.NaN;
+    let elo = before;
+    for (const m of placements) {
+      // Passt die Richtung (mehr Siege und Gewinn, mehr Niederlagen und Verlust): Siege +, Niederlagen −; sonst gleich verteilt
+      m.eloChange = Math.round(per > 0 ? (m.result === 'W' ? per : -per) : total / placements.length);
+      m.eloEstimated = true;
+      m.placement = true;
+    }
+    // Rundungsrest beim letzten, damit die Summe genau stimmt
+    const last = placements[placements.length - 1];
+    last.eloChange! += total - placements.reduce((sum, m) => sum + m.eloChange!, 0);
+    for (const m of placements) {
+      m.eloBefore = elo;
+      elo += m.eloChange!;
+      m.eloAfter = elo;
+      // Frisch lesen und nur die Elo ändern
+      const fresh = this.storage.getMatch(m.matchId) ?? m;
+      Object.assign(fresh, { eloChange: m.eloChange, eloEstimated: true, placement: true, eloBefore: m.eloBefore, eloAfter: m.eloAfter });
+      this.storage.saveMatch(fresh);
+    }
+    this.storage.setSetting('placementsSettled', resetAt);
+    // „Elo heute“: die Session begann mit der alten Elo. Placements der Session zählen mit ihrer verteilten Elo,
+    // die davor nicht: Start-Elo = Elo vor dem ersten Placement der Session
+    // Nur wenn die Session mit der versteckten (alten) Elo begann; sonst stimmt ihr Start schon
+    const session = this.loadSession();
+    if (session && session.startElo === before) {
+      const first = placements.find((m) => m.finishedAt >= session.startedAt);
+      if (first?.eloBefore != null) session.startElo = first.eloBefore;
+      else session.startElo += total; // alle Placements vor der Session: die Freigabe ist kein heutiger Gewinn
+      this.saveSession(session);
+    }
+    return true;
   }
 
   /** Nach einem erkannten Elo-Reset zählen die ersten 10 Matchmaking-Matches ab dem Reset (ohne Spiele ohne Elo) zur Kalibrierung. */
   private calibration(playerId: string): LiveState['calibration'] {
     const resetAt = this.storage.getSetting('seasonResetAt');
-    if (!resetAt || this.state.seasonStart !== resetAt.slice(0, 10)) return null;
-    const ranked = this.sessionMatches(playerId, resetAt, 5000).filter(isRanked);
-    if (ranked.length >= 10) return null;
+    if (!resetAt || this.state.seasonStart !== resetAt.slice(0, 10) || !this.placementsOpen()) return null;
+    // Nur solange Faceit die Elo versteckt (weiter die Elo von vor dem Reset zeigt), auch nach dem zehnten bis zur Freigabe
+    if (this.storage.latestSnapshot(playerId)?.elo !== Number(this.storage.getSetting('placementEloBefore'))) return null;
+    const ranked = this.sessionMatches(playerId, resetAt, 5000)
+      .filter(isRanked)
+      .sort((a, b) => a.finishedAt.localeCompare(b.finishedAt))
+      .slice(0, PLACEMENTS);
     const wins = ranked.filter((m) => m.result === 'W').length;
     return { wins, losses: ranked.length - wins };
   }
