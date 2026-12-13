@@ -51,6 +51,8 @@ export interface MatchResult {
   ranked?: boolean;
   /** Match-MVP = meiste Kills aller Spieler im Match (Gleichstand zählt). undefined = noch nicht ermittelt */
   matchMvp?: boolean;
+  /** Eines der 10 Placement-Matches zu Season-Beginn: Faceit versteckt die Elo, ihre Änderung wird erst danach verteilt */
+  placement?: boolean;
   /** Elo-Werte sind nur beim neuesten Match eines Abrufs bekannt, sonst null. */
   eloBefore: number | null;
   eloAfter: number | null;
