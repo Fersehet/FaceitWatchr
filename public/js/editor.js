@@ -285,7 +285,8 @@ function renderRecentElo() {
   if (list.contains(document.activeElement)) return;
   list.replaceChildren();
   for (const m of state?.recentMatches ?? []) {
-    if (!m.matchId) continue;
+    // Ohne Match oder eine Map eines Best-of-3 (Ligen haben keine Elo zum Eintragen)
+    if (!m.matchId || m.matchId.includes('#')) continue;
     const li = document.createElement('li');
     const res = Object.assign(document.createElement('span'), { className: `res ${m.result}`, textContent: m.result });
     const date = m.finishedAt ? new Date(m.finishedAt).toLocaleString(locale(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';

@@ -130,6 +130,26 @@ const BACKFILL_PAUSE_MS = 5 * 60_000;
 /** So oft ohne Scoreboard von Faceit, dann wird das Match nicht mehr nachgeladen */
 const BACKFILL_MAX_MISSES = 3;
 
+/**
+ * Ein Match als Spiele für „Letzte Matches“: ein Best-of-3 wird zu einer Box pro Map (neueste zuerst),
+ * jede mit dem Ergebnis der Map und der Krone, wenn man auf dieser Map die meisten Kills hatte. Die ID bekommt
+ * die Map-Nummer angehängt, damit jede Box ihre eigene bleibt. Ligen haben keine Elo, die Änderung ist 0.
+ */
+function gamesOf(m: MatchResult): MatchResult[] {
+  if (!m.maps || m.maps.length < 2) return [m];
+  return m.maps
+    .map((one, i) => {
+      const kills = one.scoreboard?.flatMap((t) => t.players) ?? [];
+      const mine = kills.find((p) => p.playerId === m.playerId);
+      return {
+        ...m, matchId: `${m.matchId}#${i + 1}`, result: one.result, map: one.map,
+        matchMvp: mine ? kills.every((p) => p.kills <= mine.kills) : false,
+        eloChange: m.ranked === false ? 0 : m.eloChange,
+      };
+    })
+    .reverse();
+}
+
 /** Die Maps eines Matches als einzelne Spiele: ein Best-of-3 sind 2 oder 3, jedes andere Match eins */
 function singleMaps(m: MatchResult): Pick<MatchResult, 'result' | 'kills' | 'deaths' | 'hsPercent' | 'adr'>[] {
   return m.maps && m.maps.length > 1 ? m.maps : [m];
@@ -477,7 +497,8 @@ export class Tracker extends EventEmitter {
   private async fillMatchMvp(matches: MatchResult[]) {
     if (!this.source.fetchMatchMvp) return;
     for (const m of matches) {
-      if (m.matchMvp !== undefined || this.mvpTried.has(m.matchId)) continue;
+      // Bei mehreren Maps hat jede Map-Box ihre eigene Krone aus dem Scoreboard der Map
+      if (m.matchMvp !== undefined || (m.maps?.length ?? 0) > 1 || this.mvpTried.has(m.matchId)) continue;
       this.mvpTried.add(m.matchId);
       try {
         const mvp = await this.source.fetchMatchMvp(m.matchId, m.playerId);
@@ -673,17 +694,21 @@ export class Tracker extends EventEmitter {
       }
     }
 
-    const results = stored.map((m) => m.result).join('');
+    // Ein Best-of-3 bekommt eine Box pro Map (2:0 = zwei, 2:1 = drei), neueste Map zuerst
+    const games = stored.flatMap(gamesOf);
+    const results = games.map((m) => m.result).join('');
     const faceit = player.recentResults.join('');
     const reversed = [...player.recentResults].reverse().join('');
-    if (results.length === faceit.length && faceit !== reversed) {
-      if (results === faceit) this.newestFirst = true;
-      else if (results === reversed) this.newestFirst = false;
+    // Mit Best-of-3 gibt es mehr Spiele als Ergebnisse bei Faceit: den Anfang vergleichen
+    if (results.length >= faceit.length && faceit.length && faceit !== reversed) {
+      const head = results.slice(0, faceit.length);
+      if (head === faceit) this.newestFirst = true;
+      else if (head === reversed) this.newestFirst = false;
     }
     // Matches ohne Elo (z. B. vor dem ersten Start gespielt) bekommen einen Schätzwert
     const typical = this.typicalElo(player.playerId);
     await this.fillMatchMvp(stored);
-    const recent: RecentMatch[] = stored.map(({ matchId, result, eloChange, eloEstimated, matchMvp, ranked, map, finishedAt }) => ({
+    const recent: RecentMatch[] = games.slice(0, count).map(({ matchId, result, eloChange, eloEstimated, matchMvp, ranked, map, finishedAt }) => ({
       matchId,
       result,
       eloChange: ranked === false ? 0 : (eloChange ?? (result === 'W' ? typical : -typical)),

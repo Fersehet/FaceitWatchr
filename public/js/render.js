@@ -327,6 +327,10 @@ function fadeLabel(label, beforeText, index) {
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const COUNT_DELAY_MS = 450;
+/** Bei mehreren neuen Kästen (Best-of-3) kommt jeder etwas später als der vorige */
+const STAGGER_MS = 160;
+/** Maps eines Best-of-3 haben die Match-ID mit „#1“, „#2“ …; ein Match, dessen Maps erst später gelesen wurden, ist kein neues Spiel */
+const sameGame = (a, b) => !!a?.matchId && !!b?.matchId && a.matchId.split('#')[0] === b.matchId.split('#')[0];
 /** Eine Kurve (ease-out cubic) für Zahlen, Balken und Kästen, damit alles zusammenpasst: CSS-Wert für die Kästen, derselbe Verlauf per Rechnung für die Zahlen */
 const EASE_POINTS = [0.215, 0.61, 0.355, 1];
 const EASE_COUNT = `cubic-bezier(${EASE_POINTS.join(', ')})`;
@@ -436,7 +440,7 @@ function animateElo(container, root, style, state, force = false, period = 'allt
     const enabled = force || !reducedMotion();
     const eloChanged = !!now && !!prev && prev.elo !== now.elo;
     // Neues Spiel = ein Match ganz vorn, das vorher nicht in der Reihe war
-    const newGame = !!matches[0]?.matchId && Array.isArray(prevMatches) && !prevMatches.some((m) => m.matchId === matches[0].matchId);
+    const newGame = !!matches[0]?.matchId && Array.isArray(prevMatches) && !prevMatches.some((m) => sameGame(m, matches[0]));
     // Bilanz: nur ein neues Spiel zählt hoch; ein Zurücksetzen oder ein von Hand verschobener Session-Start zeigt einfach den neuen Stand
     const recordUp = (newGame || carry) && !!now && !!prev && prev.wins != null && now.wins + now.losses > prev.wins + prev.losses && now.wins >= prev.wins && now.losses >= prev.losses;
     // Die angezeigten Stats (z. B. Session WR, K/D, Matches) zählen nur bei einem neuen Spiel und nur im selben Zeitraum mit
@@ -546,23 +550,32 @@ function animateElo(container, root, style, state, force = false, period = 'allt
   if (newBox) {
     const row = nodes.recent;
     const slot = Number(row.dataset.slot);
-    dropCrown(newBox.querySelector('[data-crown]'), slot / (RECENT_W + RECENT_GAP), timing.delay + duration * 0.55);
-    const color = matches[0].result === 'W' ? style.positiveColor : style.negativeColor;
-    newBox.animate(
-      [
-        { opacity: 0, transform: 'scale(0.4)', boxShadow: `0 0 0 0 ${hexToRgba(color, 0)}` },
-        { offset: 0.45, opacity: 1, transform: 'scale(1.1)', boxShadow: `0 0 16px 2px ${hexToRgba(color, 0.55)}` },
-        { opacity: 1, transform: 'scale(1)', boxShadow: `0 0 0 0 ${hexToRgba(color, 0)}` },
-      ],
-      timing,
-    );
-    // Die bisherigen Kästen rücken einen Platz nach rechts; der älteste rückt aus der Reihe und blendet aus
-    [...row.children].slice(1).forEach((box) => box.animate([{ transform: `translateX(${-slot}px)` }, { transform: 'translateX(0)' }], timing));
+    // Ein Best-of-3 bringt mehrere neue Kästen auf einmal (eine pro Map): alle Kästen vor dem ersten schon bekannten
+    const known = matches.findIndex((m) => prevMatches.some((p) => sameGame(p, m)));
+    const fresh = Math.max(1, Math.min(known < 0 ? 1 : known, row.children.length));
+    for (let j = 0; j < fresh; j++) {
+      const box = row.children[j];
+      // Die älteste neue Map kommt zuerst, die neueste zuletzt
+      const at = { ...timing, delay: timing.delay + (fresh - 1 - j) * STAGGER_MS };
+      dropCrown(box.querySelector('[data-crown]'), slot / (RECENT_W + RECENT_GAP), at.delay + duration * 0.55);
+      const color = matches[j].result === 'W' ? style.positiveColor : style.negativeColor;
+      box.animate(
+        [
+          { opacity: 0, transform: 'scale(0.4)', boxShadow: `0 0 0 0 ${hexToRgba(color, 0)}` },
+          { offset: 0.45, opacity: 1, transform: 'scale(1.1)', boxShadow: `0 0 16px 2px ${hexToRgba(color, 0.55)}` },
+          { opacity: 1, transform: 'scale(1)', boxShadow: `0 0 0 0 ${hexToRgba(color, 0)}` },
+        ],
+        { ...at, fill: 'backwards' },
+      );
+    }
+    // Die bisherigen Kästen rücken um so viele Plätze nach rechts, wie neue dazukommen; die ältesten rücken aus der Reihe und blenden aus
+    [...row.children].slice(fresh).forEach((box) => box.animate([{ transform: `translateX(${-slot * fresh}px)` }, { transform: 'translateX(0)' }], timing));
     const count = row.children.length;
-    if (prevMatches.length >= count) {
-      // Der älteste Kasten von vorher saß auf dem letzten Platz
-      const ghost = recentBox(prevMatches[count - 1], style, slot / (RECENT_W + RECENT_GAP));
-      Object.assign(ghost.style, { position: 'absolute', left: `${slot * (count - 1)}px`, top: '0' });
+    for (let i = count - fresh; i < count; i++) {
+      if (i < 0 || !prevMatches[i]) continue;
+      // Der Kasten von vorher auf Platz i fällt aus der Reihe
+      const ghost = recentBox(prevMatches[i], style, slot / (RECENT_W + RECENT_GAP));
+      Object.assign(ghost.style, { position: 'absolute', left: `${slot * i}px`, top: '0' });
       row.appendChild(ghost);
       const gone = ghost.animate(
         [{ opacity: 1, transform: 'translateX(0)' }, { offset: 0.5, opacity: 0, transform: `translateX(${slot * 0.5}px)` }, { opacity: 0, transform: `translateX(${slot * 0.5}px)` }],
@@ -612,7 +625,7 @@ function latchAllTime(container, style, state, period) {
   const shown = container.__fwAllTime;
   const recent = state.recentMatches ?? [];
   const before = container.__fwRecent;
-  const newGame = !!recent[0]?.matchId && Array.isArray(before) && !before.some((m) => m.matchId === recent[0].matchId);
+  const newGame = !!recent[0]?.matchId && Array.isArray(before) && !before.some((m) => sameGame(m, recent[0]));
   const onlyAllTime = availablePeriods(style, state).length === 1;
   const changed = !!shown && shown.playerId === p.playerId && ALLTIME_KEYS.some((k) => shown[k] !== real[k]);
   container.__fwCountStats = false;
