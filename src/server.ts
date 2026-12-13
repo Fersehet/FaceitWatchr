@@ -10,6 +10,7 @@ import { FaceitClient } from './faceit/client.ts';
 import { DemoSource } from './faceit/demo.ts';
 import { createDefaultOverlay, defaultStyle, defaultWidgets, upgradeOverlay, WIDGET_LABELS } from './overlays/defaults.ts';
 import type { Overlay } from './overlays/types.ts';
+import type { MatchResult } from './faceit/types.ts';
 import { SqliteStorage } from './storage/sqlite.ts';
 import { Tracker } from './tracker.ts';
 
@@ -141,12 +142,17 @@ app.put('/api/avatar-frame', async (req, res) => {
   res.json(tracker.state);
 });
 
+/** Match ohne Scoreboards (die holt der Editor einzeln beim Aufklappen) */
+function withoutBoards({ scoreboard: _, ...m }: MatchResult) {
+  return m.maps ? { ...m, maps: m.maps.map(({ scoreboard: __, ...map }) => map) } : m;
+}
+
 app.get('/api/state', (_req, res) => res.json(tracker.state));
 // Gespeicherte Matches, neueste zuerst. Ohne Scoreboards (die holt der Editor einzeln beim Aufklappen);
 // ohne Login höchstens 100, angemeldet bis 1000 für die Match-Liste im Statistik-Tab
 app.get('/api/matches', (req, res) => {
   const limit = Math.min(auth.user(req) ? 1000 : 100, Math.max(1, Number(req.query.limit) || 20));
-  res.json(storage.listMatches(tracker.state.player?.playerId ?? null, limit).map(({ scoreboard: _, ...m }) => m));
+  res.json(storage.listMatches(tracker.state.player?.playerId ?? null, limit).map(withoutBoards));
 });
 
 // Auswertung für den Statistik-Tab (Elo-Verlauf, Session), nur aus gespeicherten Daten
@@ -203,10 +209,13 @@ app.put('/api/matches/:id/elo', async (req, res) => {
 });
 
 // Scoreboard eines Matches für den Statistik-Tab; ältere Matches lädt der Server einmal bei Faceit nach
+// Antwort: Scoreboard (bei mehreren Maps die Summe), die Scoreboards der einzelnen Maps und das Match selbst,
+// denn bei älteren Liga-Matches ändert das Nachladen aller Maps auch Ergebnis und Stats
 app.get('/api/matches/:id/scoreboard', async (req, res) => {
   const teams = await tracker.scoreboard(req.params.id);
   if (!teams) return void res.status(404).json({ error: 'Kein Scoreboard' });
-  res.json(teams);
+  const match = storage.getMatch(req.params.id);
+  res.json({ teams, maps: match?.maps?.map((m) => m.scoreboard ?? null) ?? [], match: match ? withoutBoards(match) : null });
 });
 
 app.get('/api/history', (req, res) => {

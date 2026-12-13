@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { LEVEL_THRESHOLDS, levelForElo, type MatchResult, type PlayerSnapshot, type RecentMatch, type ScoreboardTeam, type StatsSource } from './faceit/types.ts';
+import { LEVEL_THRESHOLDS, levelForElo, type MatchMapsUpdate, type MatchResult, type PlayerSnapshot, type RecentMatch, type ScoreboardTeam, type StatsSource } from './faceit/types.ts';
 import type { Storage } from './storage/storage.ts';
 
 /** Beginn der aktuellen FACEIT-Season (Season 9), solange im Editor kein eigenes Datum gesetzt ist. */
@@ -129,6 +129,11 @@ const BACKFILL_MS = 4000;
 const BACKFILL_PAUSE_MS = 5 * 60_000;
 /** So oft ohne Scoreboard von Faceit, dann wird das Match nicht mehr nachgeladen */
 const BACKFILL_MAX_MISSES = 3;
+
+/** Match ohne Elo (Liga, Turnier, Hub), gespeichert bevor alle Maps gelesen wurden: kann ein Best-of-3 sein, von dem nur Map 1 da ist */
+function needsMaps(m: MatchResult): boolean {
+  return m.ranked === false && m.mapCount === undefined;
+}
 
 /** Rating des eigenen Spielers aus dem Scoreboard am Match merken, damit die Match-Liste es ohne Scoreboard zeigt */
 function withRating(m: MatchResult): MatchResult {
@@ -353,11 +358,12 @@ export class Tracker extends EventEmitter {
       const deaths = played.reduce((sum, m) => sum + m.deaths, 0);
       // Beste Map: höchste Bilanz (Siege minus Niederlagen), bei Gleichstand mehr Siege; ohne Sieg keine
       const maps = new Map<string, { wins: number; losses: number }>();
-      for (const m of played) {
-        if (!m.map) continue;
-        const r = maps.get(m.map) ?? { wins: 0, losses: 0 };
-        r[m.result === 'W' ? 'wins' : 'losses'] += 1;
-        maps.set(m.map, r);
+      // Bei mehreren Maps (Best-of-3 in Ligen) zählt jede Map mit ihrem eigenen Ergebnis
+      for (const one of played.flatMap((m): { map: string; result: 'W' | 'L' }[] => (m.maps?.length ? m.maps : [m]))) {
+        if (!one.map) continue;
+        const r = maps.get(one.map) ?? { wins: 0, losses: 0 };
+        r[one.result === 'W' ? 'wins' : 'losses'] += 1;
+        maps.set(one.map, r);
       }
       const best = [...maps].filter(([, r]) => r.wins > 0).sort(([, a], [, b]) => b.wins - b.losses - (a.wins - a.losses) || b.wins - a.wins)[0];
       season = {
@@ -527,30 +533,35 @@ export class Tracker extends EventEmitter {
   async scoreboard(matchId: string) {
     const match = this.storage.getMatch(matchId);
     if (!match) return null;
-    if (match.scoreboard?.length) {
+    if (match.scoreboard?.length && !needsMaps(match)) {
       // Ältere Versionen haben das Scoreboard ohne das Rating am Match gespeichert
       if (match.rating === undefined) this.storage.saveMatch(withRating(match));
       return match.scoreboard;
     }
     const miss = this.boardMisses.get(matchId);
     // Ohne Erfolg erst nach 10 Minuten wieder bei Faceit fragen
-    if (miss && Date.now() - miss.at < 10 * 60_000) return null;
+    if (miss && Date.now() - miss.at < 10 * 60_000) return match.scoreboard?.length ? match.scoreboard : null;
     // Gleiches Match wird schon abgefragt (Hintergrund und Klick gleichzeitig): auf dieselbe Antwort warten
     const running = this.boardLoads.get(matchId);
     if (running) return running;
     const load = (async () => {
       let teams: ScoreboardTeam[] | null = null;
+      let update: MatchMapsUpdate | null = null;
       try {
-        teams = (await this.source.fetchScoreboard?.(matchId, match.playerId)) ?? null;
+        // Ältere Liga-Matches (ohne Elo) können mehrere Maps haben, von denen nur die erste gespeichert ist: alle neu lesen
+        if (needsMaps(match) && this.source.fetchMatchMaps) update = await this.source.fetchMatchMaps(matchId, match.playerId);
+        else teams = (await this.source.fetchScoreboard?.(matchId, match.playerId)) ?? null;
       } catch {
         this.backfillPauseUntil = Date.now() + BACKFILL_PAUSE_MS;
       }
+      if (update) teams = update.scoreboard ?? null;
       if (!teams?.length) {
         this.boardMisses.set(matchId, { at: Date.now(), count: (miss?.count ?? 0) + 1 });
-        return null;
+        return match.scoreboard?.length ? match.scoreboard : null;
       }
       // Frisch lesen: während der Abfrage kann sich das Match geändert haben (z. B. Elo eingetragen)
       const fresh = this.storage.getMatch(matchId) ?? match;
+      if (update) Object.assign(fresh, update);
       fresh.scoreboard = teams;
       this.storage.saveMatch(withRating(fresh));
       return teams;
@@ -585,9 +596,11 @@ export class Tracker extends EventEmitter {
       const stored = this.storage.listMatches(playerId, 1000);
       // Scoreboard schon da, nur das Rating fehlt (ältere Version): ohne Faceit direkt eintragen
       for (const m of stored) if (m.scoreboard?.length && m.rating === undefined) this.storage.saveMatch(withRating(m));
-      // Matches, für die Faceit dreimal kein Scoreboard hatte, nicht mehr abfragen
+      // Matches, für die Faceit dreimal kein Scoreboard hatte, nicht mehr abfragen.
+      // Ältere Liga-Matches zuerst: dort fehlen bei Best-of-3 die Maps 2 und 3
       this.backfillQueue = stored
-        .filter((m) => !m.scoreboard?.length && (this.boardMisses.get(m.matchId)?.count ?? 0) < BACKFILL_MAX_MISSES)
+        .filter((m) => (!m.scoreboard?.length || (needsMaps(m) && this.source.fetchMatchMaps)) && (this.boardMisses.get(m.matchId)?.count ?? 0) < BACKFILL_MAX_MISSES)
+        .sort((a, b) => Number(needsMaps(b)) - Number(needsMaps(a)))
         .map((m) => m.matchId);
       if (!this.backfillQueue.length) return;
     }

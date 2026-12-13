@@ -1,4 +1,5 @@
-import { levelForElo, rating1, type MatchDetails, type MatchRecord, type PlayerSnapshot, type ScoreboardPlayer, type ScoreboardTeam, type StatsSource } from './types.ts';
+import { matchFromStats } from './client.ts';
+import { levelForElo, rating1, type MatchDetails, type MatchMapsUpdate, type MatchRecord, type PlayerSnapshot, type ScoreboardPlayer, type ScoreboardTeam, type StatsSource } from './types.ts';
 
 /**
  * Liefert erfundene Daten, solange kein API-Key eingetragen ist.
@@ -58,6 +59,13 @@ export class DemoSource implements StatsSource {
     return own?.scoreboard ?? demoScoreboard(matchId, playerId, 'DemoPlayer', 18, 16, 4, true, '13 / 9');
   }
 
+  async fetchMatchMaps(matchId: string): Promise<MatchMapsUpdate | null> {
+    const own = this.played.find((m) => m.matchId === matchId);
+    if (!own) return null;
+    const { result, map, score, kills, deaths, assists, kd, adr, hsPercent, mvps, matchMvp, scoreboard, rating, mapCount, maps } = own;
+    return { result, map, score, kills, deaths, assists, kd, adr, hsPercent, mvps, matchMvp, scoreboard, rating, mapCount: mapCount ?? 1, maps };
+  }
+
   private playMatch() {
     const won = Math.random() < 0.55;
     // Hubs, Turniere und Ligen zählen in allen Stats mit, bringen aber keine Elo
@@ -101,6 +109,17 @@ export class DemoSource implements StatsSource {
       url: `https://www.faceit.com/de/cs2/room/${id}`,
     });
     const m = this.played[0];
+    // Ligen spielen Best-of-3: drei Maps (oder zwei bei 2:0), über denselben Weg zusammengerechnet wie echte Faceit-Daten
+    if (!ranked) {
+      const bo3 = matchFromStats(demoSeriesStats(id, m.playerId, m.nickname, won, maps), m.playerId, won);
+      if (bo3) {
+        const { nickname: _, ...series } = bo3;
+        Object.assign(m, series);
+        this.played = this.played.slice(0, 20);
+        return;
+      }
+    }
+    m.mapCount = 1;
     m.scoreboard = demoScoreboard(id, m.playerId, m.nickname, m.kills, m.deaths, m.assists, won, m.score);
     // Im Scoreboard dieselben Werte wie im Match selbst
     Object.assign(m.scoreboard[0].players.find((p) => p.playerId === m.playerId)!, { kd: m.kd, adr: m.adr, hsPercent: m.hsPercent, mvps: m.mvps });
@@ -113,10 +132,12 @@ export class DemoSource implements StatsSource {
 const DEMO_NAMES = ['rotflare', 'kxzu', 'Mivo', 'b4stl', 'nordlicht', 'Tarik_ow', 'sp1ce', 'Quillo', 'h0rizon', 'wendlr', 'zeppo', 'Ilyx', 'frostbyte', 'Kaval'];
 
 /** Erfundenes, aber stimmiges Scoreboard: der Spieler mit seinen Werten im eigenen Team, 4 Mitspieler, 5 Gegner. */
-function demoScoreboard(matchId: string, playerId: string, nickname: string, kills: number, deaths: number, assists: number, won: boolean, score: string): ScoreboardTeam[] {
-  let seed = [...matchId].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+function demoScoreboard(matchId: string, playerId: string, nickname: string, kills: number, deaths: number, assists: number, won: boolean, score: string, statsKey = matchId): ScoreboardTeam[] {
+  // Namen hängen nur am Match, die Werte an statsKey: so bleiben bei mehreren Maps dieselben Spieler
+  let nameSeed = [...matchId].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+  const names = [...DEMO_NAMES].sort(() => ((nameSeed = (nameSeed * 1103515245 + 12345) >>> 0) / 2 ** 32) - 0.5);
+  let seed = [...statsKey].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
   const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32);
-  const names = [...DEMO_NAMES].sort(() => rnd() - 0.5);
   const player = (id: string, name: string, k: number, d: number, a: number): ScoreboardPlayer => {
     // Runden mit mehreren Kills, passend zur Kill-Zahl
     const k2 = Math.floor((k / 6) * rnd()), k3 = Math.floor((k / 14) * rnd()), k4 = rnd() < 0.08 ? 1 : 0;
@@ -137,4 +158,35 @@ function demoScoreboard(matchId: string, playerId: string, nickname: string, kil
     { name: `team_${nickname}`, score: Number.isNaN(ownScore) ? null : ownScore, won, players: sort([{ ...player(playerId, nickname, kills, deaths, assists) }, ...[0, 1, 2, 3].map((i) => mate(i, won))]) },
     { name: `team_${names[4]}`, score: Number.isNaN(otherScore) ? null : otherScore, won: !won, players: sort([4, 5, 6, 7, 8].map((i) => mate(i, !won))) },
   ];
+}
+
+/** Faceit-Stats eines erfundenen Best-of-3 im Format der Data API (ein Eintrag in `rounds` pro Map). */
+function demoSeriesStats(matchId: string, playerId: string, nickname: string, won: boolean, pool: string[]): unknown {
+  const results = won ? (Math.random() < 0.5 ? [true, true] : [true, false, true]) : (Math.random() < 0.5 ? [false, false] : [false, true, false]);
+  const picks = [...pool].sort(() => Math.random() - 0.5);
+  return {
+    rounds: results.map((mapWon, i) => {
+      const lost = 3 + Math.floor(Math.random() * 9);
+      const score = mapWon ? `13 / ${lost}` : `${lost} / 13`;
+      const kills = 10 + Math.floor(Math.random() * 18);
+      const deaths = Math.min(13 + lost, 10 + Math.floor(Math.random() * 14));
+      const teams = demoScoreboard(matchId, playerId, nickname, kills, deaths, Math.floor(Math.random() * 7), mapWon, score, `${matchId}-${i}`);
+      return {
+        round_stats: { Map: picks[i], Score: score, Rounds: String(13 + lost) },
+        teams: teams.map((t, side) => ({
+          team_id: `${matchId}-team${side}`,
+          team_stats: { Team: t.name, 'Final Score': String(t.score), 'Team Win': t.won ? '1' : '0' },
+          players: t.players.map((p) => ({
+            player_id: p.playerId, nickname: p.nickname,
+            player_stats: {
+              Kills: String(p.kills), Deaths: String(p.deaths), Assists: String(p.assists), 'K/D Ratio': String(p.kd),
+              ADR: String(p.adr), 'Headshots %': String(p.hsPercent), Headshots: String(Math.round((p.kills * p.hsPercent) / 100)),
+              MVPs: String(p.mvps), Result: t.won ? '1' : '0',
+              'Double Kills': String(Math.floor(p.kills / 7)), 'Triple Kills': String(Math.floor(p.kills / 16)), 'Quadro Kills': '0', 'Penta Kills': '0',
+            },
+          })),
+        })),
+      };
+    }),
+  };
 }

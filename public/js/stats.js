@@ -19,9 +19,11 @@ let perPage = (() => {
   try { const n = Number(localStorage.getItem('fw-matches-per-page')); return PER_PAGE.includes(n) ? n : 25; } catch { return 25; }
 })();
 let page = 0;
-/** Aufgeklappte Matches und geladene Scoreboards (null = Faceit liefert keins) */
+/** Aufgeklappte Matches und geladene Scoreboards ({ teams, maps }, null = Faceit liefert keins) */
 const open = new Set();
 const boards = new Map();
+/** Gewählte Map bei Matches mit mehreren Maps: -1 = alle Maps zusammen */
+const mapTab = new Map();
 let autoOpened = false;
 /** Gewählter Tag (YYYY-MM-DD, Ortszeit) oder '' für alle */
 let day = '';
@@ -34,7 +36,8 @@ const dayKey = (iso) => {
 const num = (n, digits = 0, l) => n.toLocaleString(l ? localeOf(l) : locale(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const signed = (n, digits = 0, l) => `${n > 0 ? '+' : n < 0 ? '−' : '±'}${num(Math.abs(n), digits, l)}`;
 const trendClass = (n) => (n > 0 ? 'up' : n < 0 ? 'down' : '');
-const mapName = (map) => map.replace(/^de_/, '').replace(/^\w/, (c) => c.toUpperCase());
+// Mehrere Maps (Best-of-3) stehen mit Komma getrennt im Feld
+const mapName = (map) => map.split(',').map((one) => one.trim().replace(/^de_/, '').replace(/^\w/, (c) => c.toUpperCase())).join(' · ');
 const shortDate = (iso) => new Date(iso).toLocaleDateString(locale(), { day: '2-digit', month: '2-digit' });
 
 function svg(tag, attrs, parent) {
@@ -201,11 +204,17 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(
 const teamName = (name) => String(name).replace(/^team_/, '');
 // HLTV-Rating 1.0: grün ab 1,10, rot unter 0,90
 const ratingClass = (r) => (r == null ? '' : r >= 1.1 ? 'up' : r < 0.9 ? 'down' : '');
+/** Scoreboard des Matches (i = -1) oder einer Map; undefined = lädt noch, null = keins */
+function teamsOf(m, i = -1) {
+  const loaded = boards.has(m.matchId) ? boards.get(m.matchId) : m.scoreboard ? { teams: m.scoreboard, maps: [] } : undefined;
+  if (!loaded) return loaded;
+  return i < 0 ? loaded.teams : loaded.maps?.[i] ?? null;
+}
+
 /** Eigenes Rating: gespeichert oder aus dem Scoreboard */
 function ownRating(m) {
   if (m.rating != null) return m.rating;
-  const teams = boards.has(m.matchId) ? boards.get(m.matchId) : m.scoreboard;
-  return teams?.flatMap((t) => t.players).find((p) => p.playerId === m.playerId)?.rating ?? null;
+  return teamsOf(m)?.flatMap((t) => t.players).find((p) => p.playerId === m.playerId)?.rating ?? null;
 }
 
 function eloCell(m) {
@@ -215,15 +224,16 @@ function eloCell(m) {
   return `<span class="elo ${trendClass(m.eloChange)}"${title}>${m.eloEstimated ? '~' : ''}${esc(signed(m.eloChange))}</span>`;
 }
 
-function matchStats(m) {
+// one: das Match oder eine einzelne Map daraus (ohne Elo, die gibt es nur fürs ganze Match)
+function matchStats(m, one = m) {
   const elo = m.ranked === false ? esc(t('noElo'))
     : m.eloAfter != null ? `${esc(num(m.eloAfter))}${m.eloChange != null ? ` <small>${esc(signed(m.eloChange))}</small>` : ''}`
     : m.eloChange != null ? esc(signed(m.eloChange)) : '–';
   const cells = [
-    ['mKills', num(m.kills)], ['mDeaths', num(m.deaths)], ['mAssists', num(m.assists)], ['mKd', num(m.kd, 2)],
-    ['mAdr', m.adr != null ? num(m.adr, 1) : '–'], ['mHs', `${num(m.hsPercent)} %`], ['mMvps', m.mvps != null ? num(m.mvps) : '–'],
+    ['mKills', num(one.kills)], ['mDeaths', num(one.deaths)], ['mAssists', num(one.assists)], ['mKd', num(one.kd, 2)],
+    ['mAdr', one.adr != null ? num(one.adr, 1) : '–'], ['mHs', `${num(one.hsPercent)} %`], ['mMvps', one.mvps != null ? num(one.mvps) : '–'],
   ].map(([k, v]) => `<div><dt>${esc(t(k))}</dt><dd>${esc(v)}</dd></div>`);
-  const r = ownRating(m);
+  const r = one === m ? ownRating(m) : one.rating;
   cells.push(`<div title="${esc(t('mRatingTip'))}"><dt>${esc(t('mRating'))}</dt><dd class="${ratingClass(r)}">${r != null ? esc(num(r, 2)) : '–'}</dd></div>`);
   cells.push(`<div><dt>${esc(t('mElo'))}</dt><dd>${elo}</dd></div>`);
   return `<dl class="match-stats">${cells.join('')}</dl>`;
@@ -252,9 +262,18 @@ function matchRow(m) {
   const at = new Date(m.finishedAt);
   const r = ownRating(m);
   const sub = [r != null ? `${t('mRating')} ${num(r, 2)}` : '', `K/D ${num(m.kd, 2)}`, m.adr != null ? `ADR ${num(m.adr, 1)}` : '', m.matchMvp ? `★ ${t('mTop')}` : ''].filter(Boolean).join(' · ');
-  const detail = `<div class="sub">${esc(t('mStats'))}</div>${matchStats(m)}
+  // Mehrere Maps (Best-of-3 in Ligen): oben wählen, ob alle Maps zusammen oder eine einzelne gezeigt werden
+  const maps = m.maps?.length > 1 ? m.maps : null;
+  const tab = maps ? Math.min(mapTab.get(m.matchId) ?? -1, maps.length - 1) : -1;
+  const one = tab < 0 ? m : maps[tab];
+  const tabs = maps ? `<div class="map-tabs" role="group" aria-label="${esc(t('mMaps'))}">${[-1, ...maps.keys()].map((i) => {
+    const x = i < 0 ? null : maps[i];
+    const label = x ? `${mapName(x.map)} <span class="score ${x.result}">${esc(x.score)}</span>` : `${esc(t('mAllMaps'))} <span class="score ${m.result}">${esc(m.score)}</span>`;
+    return `<button type="button" class="map-tab" data-map="${i}" aria-pressed="${i === tab}">${label}</button>`;
+  }).join('')}</div>` : '';
+  const detail = `${tabs}<div class="sub">${esc(t('mStats'))}</div>${matchStats(m, one)}
     ${m.url ? `<a class="match-link" href="${esc(m.url)}" target="_blank" rel="noopener">${esc(t('mOpen'))} ↗</a>` : ''}
-    <div class="sub">${esc(t('mScoreboard'))}</div><div class="board-slot">${boardHtml(m, boards.has(m.matchId) ? boards.get(m.matchId) : m.scoreboard)}</div>`;
+    <div class="sub">${esc(t('mScoreboard'))}</div><div class="board-slot">${boardHtml(m, teamsOf(m, tab))}</div>`;
   return `<li class="${isOpen ? 'open' : ''}" data-id="${esc(m.matchId)}">
     <button class="run-row" type="button" aria-expanded="${isOpen}">
       <span class="badge ${m.result}">${esc(m.result)}</span>
@@ -305,18 +324,38 @@ async function loadBoard(li) {
   const m = matches?.find((x) => x.matchId === id);
   if (!m || m.scoreboard?.length || boards.has(id)) return;
   boards.set(id, undefined);
-  let teams = null;
+  let loaded = null;
   try {
     const res = await fetch(`/api/matches/${encodeURIComponent(id)}/scoreboard`, { cache: 'no-store' });
-    if (res.ok) teams = await res.json();
+    if (res.ok) {
+      const body = await res.json();
+      // Ältere Server schicken nur die Teams
+      loaded = Array.isArray(body) ? { teams: body, maps: [] } : { teams: body.teams, maps: body.maps ?? [] };
+      // Bei älteren Liga-Matches liest der Server dabei alle Maps neu: Ergebnis und Stats können sich ändern
+      if (body.match) {
+        const i = matches.findIndex((x) => x.matchId === id);
+        if (i >= 0) matches[i] = body.match;
+      }
+    }
   } catch {}
-  boards.set(id, teams);
+  boards.set(id, loaded);
   // Ganze Zeile neu: Rating in Kopf und Stats kommt bei älteren Matches erst mit dem Scoreboard
   const row = $('matchList').querySelector(`li[data-id="${CSS.escape(id)}"]`);
-  if (row) row.outerHTML = matchRow(m);
+  const fresh = matches.find((x) => x.matchId === id);
+  if (row && fresh) row.outerHTML = matchRow(fresh);
 }
 
 $('matchList').addEventListener('click', (e) => {
+  const tabButton = e.target.closest('.map-tab');
+  if (tabButton) {
+    const li = tabButton.closest('li');
+    const m = matches?.find((x) => x.matchId === li.dataset.id);
+    if (!m) return;
+    mapTab.set(m.matchId, Number(tabButton.dataset.map));
+    li.outerHTML = matchRow(m);
+    $('matchList').querySelector(`li[data-id="${CSS.escape(m.matchId)}"] .map-tab[data-map="${tabButton.dataset.map}"]`)?.focus();
+    return;
+  }
   const button = e.target.closest('.run-row');
   if (!button) return;
   const li = button.parentElement;
