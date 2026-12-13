@@ -975,14 +975,32 @@ export class Tracker extends EventEmitter {
     const withAdr = played.filter((m) => m.adr !== null);
     // Runden: gespeichert, sonst aus dem Endstand. Ein Endstand wie "2 / 1" ist der einer Serie (ältere Matches):
     // dann so viele Runden pro Map wie im Schnitt der übrigen; ganz ohne Angaben 24 pro Map
-    const known = withAdr.map((m) => m.rounds ?? (isSeriesScore(m.score) ? null : roundsOfScore(m.score))).filter((r): r is number => r != null);
-    const usual = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 24;
-    const rounds = (m: MatchResult) => m.rounds ?? (isSeriesScore(m.score) ? usual * (roundsOfScore(m.score) ?? 1) : (roundsOfScore(m.score) ?? usual));
+    // Ein Best-of-3 ohne gespeicherte Runden: aus den Endständen seiner Maps ("2 / 13" + "10 / 13")
+    const fromMaps = (m: MatchResult) => {
+      if (!m.maps || m.maps.length < 2) return null;
+      const each = m.maps.map((x) => x.rounds ?? roundsOfScore(x.score));
+      return each.every((r) => r != null) ? each.reduce((a, b) => a! + b!, 0)! : null;
+    };
+    const exact = (m: MatchResult) => m.rounds ?? fromMaps(m) ?? (isSeriesScore(m.score) ? null : roundsOfScore(m.score));
+    // Übliche Runden pro Map (ein Best-of-3 zählt mit seinen Maps)
+    const mapsOf = (m: MatchResult) => (m.maps && m.maps.length > 1 ? m.maps.length : 1);
+    const knownMatches = withAdr.filter((m) => exact(m) != null);
+    const knownMaps = knownMatches.reduce((sum, m) => sum + mapsOf(m), 0);
+    const usual = knownMaps ? knownMatches.reduce((sum, m) => sum + exact(m)!, 0) / knownMaps : 24;
+    const rounds = (m: MatchResult) => exact(m) ?? usual * (isSeriesScore(m.score) ? (roundsOfScore(m.score) ?? 1) : 1);
     const adrRounds = withAdr.reduce((sum, m) => sum + rounds(m), 0);
+    // Schaden: bei einem Best-of-3 mit ADR und Runden jeder Map deren Summe (ungerundet, wie Faceits Zeilen), sonst ADR × Runden
+    const damage = (m: MatchResult) => {
+      const maps = m.maps && m.maps.length > 1 ? m.maps : null;
+      if (maps && maps.every((x) => x.adr != null && (x.rounds ?? roundsOfScore(x.score)) != null)) {
+        return maps.reduce((sum, x) => sum + x.adr! * (x.rounds ?? roundsOfScore(x.score))!, 0);
+      }
+      return m.adr! * rounds(m);
+    };
     return {
       kd: Math.round((kills / Math.max(1, deaths)) * 100) / 100,
       hsPercent: kills ? Math.round((headshots / kills) * 100) : Math.round(played.reduce((sum, m) => sum + m.hsPercent, 0) / played.length),
-      adr: withAdr.length ? Math.round((withAdr.reduce((sum, m) => sum + m.adr! * rounds(m), 0) / adrRounds) * 10) / 10 : null,
+      adr: withAdr.length ? Math.round((withAdr.reduce((sum, m) => sum + damage(m), 0) / adrRounds) * 10) / 10 : null,
     };
   }
 

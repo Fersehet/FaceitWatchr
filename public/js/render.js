@@ -223,7 +223,8 @@ function widgetContent(widget, style, state, period = 'alltime') {
     }
     case 'eloProgress': {
       if (!p) return null;
-      const { pct, down, up } = progressParts(p.level, p.elo);
+      // Während der Placements versteckt Faceit die Elo: leerer Balken mit „?“ statt des Abstands der alten Elo
+      const { pct, down, up } = state?.calibration ? { pct: 0, down: '?', up: '?' } : progressParts(p.level, p.elo);
       const wrap = el('div', { width: `${size * 32}px` });
       const bar = el('div', { height: `${Math.max(4, size * 0.5)}px`, borderRadius: '99px', background: 'rgba(255,255,255,0.15)', overflow: 'hidden' });
       const fill = el('div', { width: `${pct * 100}%`, height: '100%', background: style.accentColor });
@@ -433,7 +434,8 @@ function animateElo(container, root, style, state, force = false, period = 'allt
     const prev = waiting ? old.prev : running && container.__fwShown ? container.__fwShown : container.__fwValues;
     const prevMatches = waiting ? old.prevMatches : container.__fwRecent;
     // Zählt sie schon, laufen Kästen und Krone auf ihrer Uhr weiter; nur die Zahlen zählen von den gezeigten Werten neu
-    const carry = same && !waiting && old.newGame;
+    // Ohne aktuelle Werte (Placements: Elo versteckt) gibt es keine Zahlen, auf die weitergezählt werden könnte
+    const carry = same && !waiting && old.newGame && !!now;
     container.__fwValues = now;
     container.__fwRecent = matches;
     container.__fwAnim = null;
