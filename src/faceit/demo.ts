@@ -62,8 +62,8 @@ export class DemoSource implements StatsSource {
   async fetchMatchMaps(matchId: string): Promise<MatchMapsUpdate | null> {
     const own = this.played.find((m) => m.matchId === matchId);
     if (!own) return null;
-    const { result, map, score, kills, deaths, assists, kd, adr, hsPercent, mvps, matchMvp, scoreboard, rating, mapCount, maps } = own;
-    return { result, map, score, kills, deaths, assists, kd, adr, hsPercent, mvps, matchMvp, scoreboard, rating, mapCount: mapCount ?? 1, maps };
+    const { result, map, score, kills, deaths, assists, kd, adr, hsPercent, mvps, matchMvp, scoreboard, rating, mapCount, maps, headshots, rounds } = own;
+    return { result, map, score, kills, deaths, assists, kd, adr, hsPercent, mvps, matchMvp, scoreboard, rating, mapCount: mapCount ?? 1, maps, headshots, rounds };
   }
 
   private playMatch() {
@@ -115,6 +115,11 @@ export class DemoSource implements StatsSource {
       if (bo3) {
         const { nickname: _, ...series } = bo3;
         Object.assign(m, series);
+        // Wie bei Faceit zählt jede Map als eigenes Spiel: statt der einen Serie ihre Maps und deren Siege
+        const mapWins = series.maps!.filter((x) => x.result === 'W').length;
+        this.matches += series.maps!.length - 1;
+        this.wins += mapWins - (won ? 1 : 0);
+        this.recent = [...series.maps!.map((x) => x.result).reverse(), ...this.recent.slice(1)].slice(0, 5);
         this.played = this.played.slice(0, 20);
         return;
       }
@@ -125,6 +130,8 @@ export class DemoSource implements StatsSource {
     Object.assign(m.scoreboard[0].players.find((p) => p.playerId === m.playerId)!, { kd: m.kd, adr: m.adr, hsPercent: m.hsPercent, mvps: m.mvps });
     m.matchMvp = m.scoreboard.every((t) => t.players.every((p) => p.kills <= m.kills));
     m.rating = m.scoreboard[0].players.find((p) => p.playerId === m.playerId)!.rating;
+    m.headshots = Math.round((m.kills * m.hsPercent) / 100);
+    m.rounds = 13 + lost;
     this.played = this.played.slice(0, 20);
   }
 }

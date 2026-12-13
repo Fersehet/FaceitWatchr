@@ -64,6 +64,9 @@ export interface MatchResult {
   /** Beide Teams mit allen Spielern, eigenes Team zuerst. Fehlt bei älteren Matches, wird beim ersten Aufklappen nachgeladen.
    *  Bei mehreren Maps (z. B. Best-of-3 in Ligen) die Summe über alle Maps, Teampunkte = gewonnene Maps */
   scoreboard?: ScoreboardTeam[];
+  /** Kopfschüsse und gespielte Runden (bei mehreren Maps alle zusammen), für HS % und echte ADR über mehrere Matches. Fehlen bei älteren Matches */
+  headshots?: number;
+  rounds?: number | null;
   /** Anzahl gespielter Maps. Fehlt bei älteren Matches (dort wurde nur die erste Map gelesen) */
   mapCount?: number;
   /** Jede Map einzeln, nur bei mehr als einer Map. Match-Werte oben (Ergebnis, Kills, ADR, Rating …) gelten dann für alle Maps zusammen */
@@ -85,6 +88,8 @@ export interface MatchMap {
   mvps: number | null;
   rating: number | null;
   scoreboard?: ScoreboardTeam[];
+  headshots?: number;
+  rounds?: number | null;
 }
 
 /** Ein Spieler im Scoreboard eines Matches. */
@@ -135,7 +140,7 @@ export interface EloAfterMatch {
 }
 
 /** Was sich an einem gespeicherten Match ändert, wenn alle Maps neu gelesen werden. */
-export type MatchMapsUpdate = Pick<MatchResult, 'result' | 'map' | 'score' | 'kills' | 'deaths' | 'assists' | 'kd' | 'adr' | 'hsPercent' | 'mvps' | 'matchMvp' | 'scoreboard' | 'rating' | 'mapCount' | 'maps'>;
+export type MatchMapsUpdate = Pick<MatchResult, 'result' | 'map' | 'score' | 'kills' | 'deaths' | 'assists' | 'kd' | 'adr' | 'hsPercent' | 'mvps' | 'matchMvp' | 'scoreboard' | 'rating' | 'mapCount' | 'maps' | 'headshots' | 'rounds'>;
 
 export type MatchDetails = Omit<MatchResult, 'avatar' | 'avatarFrame' | 'eloBefore' | 'eloAfter' | 'eloChange' | 'eloEstimated' | 'level'>;
 
@@ -182,4 +187,10 @@ export function levelForElo(elo: number): number {
     if (elo >= min) level = i + 1;
   });
   return level;
+}
+
+/** Gespielte Runden aus einem Endstand wie "13 / 9" (Reihenfolge egal); null, wenn nicht lesbar. */
+export function roundsOfScore(score: unknown): number | null {
+  const parts = String(score ?? '').split('/').map((x) => Number.parseInt(x.trim(), 10));
+  return parts.length === 2 && parts.every((x) => x >= 0) && parts[0] + parts[1] > 0 ? parts[0] + parts[1] : null;
 }
