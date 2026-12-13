@@ -497,7 +497,8 @@ export class Tracker extends EventEmitter {
   private async fillMatchMvp(matches: MatchResult[]) {
     if (!this.source.fetchMatchMvp) return;
     for (const m of matches) {
-      if (m.matchMvp !== undefined || this.mvpTried.has(m.matchId)) continue;
+      // Bei mehreren Maps hat jede Map-Box ihre eigene Krone aus dem Scoreboard der Map
+      if (m.matchMvp !== undefined || (m.maps?.length ?? 0) > 1 || this.mvpTried.has(m.matchId)) continue;
       this.mvpTried.add(m.matchId);
       try {
         const mvp = await this.source.fetchMatchMvp(m.matchId, m.playerId);
@@ -698,9 +699,11 @@ export class Tracker extends EventEmitter {
     const results = games.map((m) => m.result).join('');
     const faceit = player.recentResults.join('');
     const reversed = [...player.recentResults].reverse().join('');
-    if (results.length === faceit.length && faceit !== reversed) {
-      if (results === faceit) this.newestFirst = true;
-      else if (results === reversed) this.newestFirst = false;
+    // Mit Best-of-3 gibt es mehr Spiele als Ergebnisse bei Faceit: den Anfang vergleichen
+    if (results.length >= faceit.length && faceit.length && faceit !== reversed) {
+      const head = results.slice(0, faceit.length);
+      if (head === faceit) this.newestFirst = true;
+      else if (head === reversed) this.newestFirst = false;
     }
     // Matches ohne Elo (z. B. vor dem ersten Start gespielt) bekommen einen Schätzwert
     const typical = this.typicalElo(player.playerId);

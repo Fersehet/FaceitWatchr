@@ -329,6 +329,8 @@ const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(pre
 const COUNT_DELAY_MS = 450;
 /** Bei mehreren neuen Kästen (Best-of-3) kommt jeder etwas später als der vorige */
 const STAGGER_MS = 160;
+/** Maps eines Best-of-3 haben die Match-ID mit „#1“, „#2“ …; ein Match, dessen Maps erst später gelesen wurden, ist kein neues Spiel */
+const sameGame = (a, b) => !!a?.matchId && !!b?.matchId && a.matchId.split('#')[0] === b.matchId.split('#')[0];
 /** Eine Kurve (ease-out cubic) für Zahlen, Balken und Kästen, damit alles zusammenpasst: CSS-Wert für die Kästen, derselbe Verlauf per Rechnung für die Zahlen */
 const EASE_POINTS = [0.215, 0.61, 0.355, 1];
 const EASE_COUNT = `cubic-bezier(${EASE_POINTS.join(', ')})`;
@@ -438,7 +440,7 @@ function animateElo(container, root, style, state, force = false, period = 'allt
     const enabled = force || !reducedMotion();
     const eloChanged = !!now && !!prev && prev.elo !== now.elo;
     // Neues Spiel = ein Match ganz vorn, das vorher nicht in der Reihe war
-    const newGame = !!matches[0]?.matchId && Array.isArray(prevMatches) && !prevMatches.some((m) => m.matchId === matches[0].matchId);
+    const newGame = !!matches[0]?.matchId && Array.isArray(prevMatches) && !prevMatches.some((m) => sameGame(m, matches[0]));
     // Bilanz: nur ein neues Spiel zählt hoch; ein Zurücksetzen oder ein von Hand verschobener Session-Start zeigt einfach den neuen Stand
     const recordUp = (newGame || carry) && !!now && !!prev && prev.wins != null && now.wins + now.losses > prev.wins + prev.losses && now.wins >= prev.wins && now.losses >= prev.losses;
     // Die angezeigten Stats (z. B. Session WR, K/D, Matches) zählen nur bei einem neuen Spiel und nur im selben Zeitraum mit
@@ -549,7 +551,7 @@ function animateElo(container, root, style, state, force = false, period = 'allt
     const row = nodes.recent;
     const slot = Number(row.dataset.slot);
     // Ein Best-of-3 bringt mehrere neue Kästen auf einmal (eine pro Map): alle Kästen vor dem ersten schon bekannten
-    const known = matches.findIndex((m) => prevMatches.some((p) => p.matchId && p.matchId === m.matchId));
+    const known = matches.findIndex((m) => prevMatches.some((p) => sameGame(p, m)));
     const fresh = Math.max(1, Math.min(known < 0 ? 1 : known, row.children.length));
     for (let j = 0; j < fresh; j++) {
       const box = row.children[j];
@@ -623,7 +625,7 @@ function latchAllTime(container, style, state, period) {
   const shown = container.__fwAllTime;
   const recent = state.recentMatches ?? [];
   const before = container.__fwRecent;
-  const newGame = !!recent[0]?.matchId && Array.isArray(before) && !before.some((m) => m.matchId === recent[0].matchId);
+  const newGame = !!recent[0]?.matchId && Array.isArray(before) && !before.some((m) => sameGame(m, recent[0]));
   const onlyAllTime = availablePeriods(style, state).length === 1;
   const changed = !!shown && shown.playerId === p.playerId && ALLTIME_KEYS.some((k) => shown[k] !== real[k]);
   container.__fwCountStats = false;
