@@ -1,4 +1,4 @@
-import { rating1, type EloAfterMatch, type MatchDetails, type MatchRecord, type PlayerSnapshot, type ScoreboardTeam, type StatsSource } from './types.ts';
+import { rating1, type EloAfterMatch, type MatchDetails, type MatchMap, type MatchMapsUpdate, type MatchRecord, type PlayerSnapshot, type ScoreboardPlayer, type ScoreboardTeam, type StatsSource } from './types.ts';
 
 const BASE_URL = 'https://open.faceit.com/data/v4';
 const GAME = 'cs2';
@@ -157,32 +157,15 @@ export class FaceitClient implements StatsSource {
         continue;
       }
       this.statsFailed.delete(m.match_id);
-      const round = stats.rounds?.[0];
-      const players = (round?.teams ?? []).flatMap((t: any) => t.players ?? []);
-      const me = players.find((p: any) => p.player_id === playerId);
-      if (!round || !me) continue;
-      const s = me.player_stats ?? {};
-      const scoreboard = scoreboardOf(round, playerId);
+      const details = matchFromStats(stats, playerId, ownWonSeries(m, playerId));
+      if (!details) continue;
       results.push({
         matchId: m.match_id,
         playerId,
-        nickname: me.nickname,
         finishedAt: new Date((num(m.finished_at) ?? Date.now() / 1000) * 1000).toISOString(),
-        result: String(s['Result']) === '1' ? 'W' : 'L',
-        map: String(round.round_stats?.Map ?? ''),
-        score: ownScoreFirst(String(round.round_stats?.Score ?? ''), String(s['Result']) === '1'),
-        kills: num(s['Kills']) ?? 0,
-        deaths: num(s['Deaths']) ?? 0,
-        assists: num(s['Assists']) ?? 0,
-        kd: num(s['K/D Ratio']) ?? 0,
-        adr: num(s['ADR']),
-        hsPercent: num(s['Headshots %']) ?? 0,
-        mvps: num(s['MVPs']),
-        matchMvp: isTopFragger(players, playerId),
         ranked: isRanked(m),
         url: String(m.faceit_url ?? '').replace('{lang}', 'de'),
-        scoreboard,
-        rating: scoreboard.flatMap((t) => t.players).find((p) => p.playerId === playerId)?.rating ?? null,
+        ...details,
       });
     }
     return results;
@@ -190,14 +173,20 @@ export class FaceitClient implements StatsSource {
 
   async fetchMatchMvp(matchId: string, playerId: string): Promise<boolean | null> {
     const stats = await this.get<any>(`/matches/${matchId}/stats`);
-    const players = (stats.rounds?.[0]?.teams ?? []).flatMap((t: any) => t.players ?? []);
-    return players.some((p: any) => p.player_id === playerId) ? isTopFragger(players, playerId) : null;
+    return matchFromStats(stats, playerId, null)?.matchMvp ?? null;
   }
 
   async fetchScoreboard(matchId: string, playerId: string): Promise<ScoreboardTeam[] | null> {
     const stats = await this.get<any>(`/matches/${matchId}/stats`);
-    const round = stats.rounds?.[0];
-    return round ? scoreboardOf(round, playerId) : null;
+    return matchFromStats(stats, playerId, null)?.scoreboard ?? null;
+  }
+
+  async fetchMatchMaps(matchId: string, playerId: string): Promise<MatchMapsUpdate | null> {
+    const stats = await this.get<any>(`/matches/${matchId}/stats`);
+    const details = matchFromStats(stats, playerId, null);
+    if (!details) return null;
+    const { nickname: _, ...update } = details;
+    return update;
   }
 
   /**
@@ -299,6 +288,139 @@ function scoreboardOf(round: any, playerId: string): ScoreboardTeam[] {
   const own = teams.findIndex((t) => t.players.some((p) => p.playerId === playerId));
   if (own > 0) teams.unshift(...teams.splice(own, 1));
   return teams;
+}
+
+/** Rohwerte eines Spielers auf einer Map, zum Zusammenzählen über mehrere Maps. */
+interface PlayerTotals {
+  playerId: string; nickname: string;
+  kills: number; deaths: number; assists: number; headshots: number; hsKills: number;
+  mvps: number | null; adrSum: number; adrRounds: number; rounds: number; multi: [number, number, number, number];
+}
+
+function totalsOf(p: any, rounds: number | null): PlayerTotals {
+  const s = p.player_stats ?? {};
+  const kills = num(s['Kills']) ?? 0, adr = num(s['ADR']), hs = num(s['Headshots']);
+  return {
+    playerId: String(p.player_id ?? ''), nickname: String(p.nickname ?? ''),
+    kills, deaths: num(s['Deaths']) ?? 0, assists: num(s['Assists']) ?? 0,
+    // Faceit liefert die Headshots als Zahl; fehlt sie, aus der Quote zurückrechnen
+    headshots: hs ?? ((num(s['Headshots %']) ?? 0) * kills) / 100, hsKills: kills,
+    mvps: num(s['MVPs']),
+    adrSum: adr !== null && rounds ? adr * rounds : 0, adrRounds: adr !== null && rounds ? rounds : 0,
+    rounds: rounds ?? 0,
+    multi: [num(s['Double Kills']) ?? 0, num(s['Triple Kills']) ?? 0, num(s['Quadro Kills']) ?? 0, num(s['Penta Kills']) ?? 0],
+  };
+}
+
+function addTotals(a: PlayerTotals, b: PlayerTotals): PlayerTotals {
+  return {
+    ...a, nickname: a.nickname || b.nickname,
+    kills: a.kills + b.kills, deaths: a.deaths + b.deaths, assists: a.assists + b.assists,
+    headshots: a.headshots + b.headshots, hsKills: a.hsKills + b.hsKills,
+    mvps: a.mvps === null && b.mvps === null ? null : (a.mvps ?? 0) + (b.mvps ?? 0),
+    adrSum: a.adrSum + b.adrSum, adrRounds: a.adrRounds + b.adrRounds, rounds: a.rounds + b.rounds,
+    multi: [a.multi[0] + b.multi[0], a.multi[1] + b.multi[1], a.multi[2] + b.multi[2], a.multi[3] + b.multi[3]],
+  };
+}
+
+function playerOf(t: PlayerTotals): ScoreboardPlayer {
+  return {
+    playerId: t.playerId, nickname: t.nickname, kills: t.kills, deaths: t.deaths, assists: t.assists,
+    kd: Math.round((t.kills / Math.max(1, t.deaths)) * 100) / 100,
+    // ADR nach Runden gewichtet, wie Faceit sie pro Map rechnet
+    adr: t.adrRounds ? Math.round((t.adrSum / t.adrRounds) * 10) / 10 : null,
+    hsPercent: t.hsKills ? Math.round((t.headshots / t.hsKills) * 100) : 0,
+    mvps: t.mvps,
+    rating: rating1(t.kills, t.deaths, t.rounds || null, t.multi),
+  };
+}
+
+/**
+ * Ein Match aus den Faceit-Stats. Faceit liefert pro Map einen Eintrag in `rounds` (Best-of-3 in Ligen = bis zu 3).
+ * Bei einer Map wie bisher; bei mehreren gelten Ergebnis, Stats, Rating und Scoreboard für alle Maps zusammen
+ * (Teampunkte = gewonnene Maps), und jede Map steht zusätzlich in `maps`.
+ * `seriesWon`: Ergebnis aus der Match-Historie, falls bekannt (entscheidet z. B. ein 1:1 im Best-of-2).
+ */
+export function matchFromStats(stats: any, playerId: string, seriesWon: boolean | null): (Omit<MatchMapsUpdate, never> & { nickname: string }) | null {
+  const rounds: any[] = (stats.rounds ?? []).filter((r: any) => (r.teams ?? []).some((t: any) => (t.players ?? []).some((p: any) => p.player_id === playerId)));
+  if (!rounds.length) return null;
+  const maps = rounds.map((round) => {
+    const players = (round.teams ?? []).flatMap((t: any) => t.players ?? []);
+    const me = players.find((p: any) => p.player_id === playerId);
+    const s = me.player_stats ?? {};
+    const won = String(s['Result']) === '1';
+    const scoreboard = scoreboardOf(round, playerId);
+    const map: MatchMap = {
+      map: String(round.round_stats?.Map ?? ''),
+      score: ownScoreFirst(String(round.round_stats?.Score ?? ''), won),
+      result: won ? 'W' : 'L',
+      kills: num(s['Kills']) ?? 0, deaths: num(s['Deaths']) ?? 0, assists: num(s['Assists']) ?? 0,
+      kd: num(s['K/D Ratio']) ?? 0, adr: num(s['ADR']), hsPercent: num(s['Headshots %']) ?? 0, mvps: num(s['MVPs']),
+      rating: scoreboard.flatMap((t) => t.players).find((p) => p.playerId === playerId)?.rating ?? null,
+      scoreboard,
+    };
+    return { map, round, players, nickname: String(me.nickname ?? '') };
+  });
+
+  if (maps.length === 1) {
+    const { map, players, nickname } = maps[0];
+    const { scoreboard, rating, ...rest } = map;
+    return { nickname, ...rest, matchMvp: isTopFragger(players, playerId), scoreboard, rating, mapCount: 1, maps: undefined };
+  }
+
+  // Mehrere Maps: jeden Spieler über alle Maps zusammenzählen, Teams über ihre Spieler zuordnen
+  const sides = new Map<string, { name: string; ids: Set<string>; mapsWon: number; totals: Map<string, PlayerTotals> }>();
+  const ownKey = (id: string) => [...sides.entries()].find(([, side]) => side.ids.has(id))?.[0];
+  for (const { round } of maps) {
+    const roundCount = num(round.round_stats?.Rounds);
+    for (const t of round.teams ?? []) {
+      const ids = (t.players ?? []).map((p: any) => String(p.player_id ?? ''));
+      const key = ids.map(ownKey).find(Boolean) ?? String(t.team_id ?? sides.size);
+      const side = sides.get(key) ?? { name: String(t.team_stats?.Team ?? t.team_id ?? ''), ids: new Set<string>(), mapsWon: 0, totals: new Map() };
+      sides.set(key, side);
+      if (String(t.team_stats?.['Team Win']) === '1') side.mapsWon += 1;
+      for (const p of t.players ?? []) {
+        const line = totalsOf(p, roundCount);
+        side.ids.add(line.playerId);
+        const before = side.totals.get(line.playerId);
+        side.totals.set(line.playerId, before ? addTotals(before, line) : line);
+      }
+    }
+  }
+  const all = [...sides.values()];
+  const ownSide = all.find((side) => side.ids.has(playerId))!;
+  const otherWon = Math.max(0, ...all.filter((side) => side !== ownSide).map((side) => side.mapsWon));
+  const won = seriesWon ?? ownSide.mapsWon > otherWon;
+  const scoreboard: ScoreboardTeam[] = all.map((side) => ({
+    name: side.name,
+    score: side.mapsWon,
+    won: side === ownSide ? won : !won && side.mapsWon === otherWon,
+    players: [...side.totals.values()].map(playerOf).sort((a, b) => b.kills - a.kills || b.kd - a.kd),
+  }));
+  const ownIndex = all.indexOf(ownSide);
+  if (ownIndex > 0) scoreboard.unshift(...scoreboard.splice(ownIndex, 1));
+  const me = scoreboard[0].players.find((p) => p.playerId === playerId)!;
+  const top = Math.max(...scoreboard.flatMap((t) => t.players.map((p) => p.kills)));
+  return {
+    nickname: maps.map((m) => m.nickname).find(Boolean) ?? '',
+    result: won ? 'W' : 'L',
+    map: maps.map((m) => m.map.map).join(','),
+    score: `${ownSide.mapsWon} / ${otherWon}`,
+    kills: me.kills, deaths: me.deaths, assists: me.assists, kd: me.kd, adr: me.adr, hsPercent: me.hsPercent, mvps: me.mvps,
+    matchMvp: me.kills >= top,
+    scoreboard,
+    rating: me.rating,
+    mapCount: maps.length,
+    maps: maps.map((m) => m.map),
+  };
+}
+
+/** Wer die Serie gewonnen hat, aus der Match-Historie (results.winner = faction1/faction2); null = unbekannt. */
+function ownWonSeries(m: any, playerId: string): boolean | null {
+  const winner = m?.results?.winner;
+  if (!winner) return null;
+  const faction = Object.entries(m.teams ?? {}).find(([, t]: [string, any]) => (t?.players ?? []).some((p: any) => p.player_id === playerId))?.[0];
+  return faction ? faction === winner : null;
 }
 
 /** Match-MVP: meiste Kills aller Spieler im Match, Gleichstand zählt mit. */

@@ -61,7 +61,29 @@ export interface MatchResult {
   url: string;
   /** HLTV-Rating 1.0 des Spielers in diesem Match (siehe rating1). Fehlt bei älteren Matches */
   rating?: number | null;
-  /** Beide Teams mit allen Spielern, eigenes Team zuerst. Fehlt bei älteren Matches, wird beim ersten Aufklappen nachgeladen */
+  /** Beide Teams mit allen Spielern, eigenes Team zuerst. Fehlt bei älteren Matches, wird beim ersten Aufklappen nachgeladen.
+   *  Bei mehreren Maps (z. B. Best-of-3 in Ligen) die Summe über alle Maps, Teampunkte = gewonnene Maps */
+  scoreboard?: ScoreboardTeam[];
+  /** Anzahl gespielter Maps. Fehlt bei älteren Matches (dort wurde nur die erste Map gelesen) */
+  mapCount?: number;
+  /** Jede Map einzeln, nur bei mehr als einer Map. Match-Werte oben (Ergebnis, Kills, ADR, Rating …) gelten dann für alle Maps zusammen */
+  maps?: MatchMap[];
+}
+
+/** Eine Map eines Matches mit mehreren Maps (Best-of-2/3/5). */
+export interface MatchMap {
+  map: string;
+  /** Runden, eigene zuerst, z. B. "13 / 9" */
+  score: string;
+  result: 'W' | 'L';
+  kills: number;
+  deaths: number;
+  assists: number;
+  kd: number;
+  adr: number | null;
+  hsPercent: number;
+  mvps: number | null;
+  rating: number | null;
   scoreboard?: ScoreboardTeam[];
 }
 
@@ -112,6 +134,9 @@ export interface EloAfterMatch {
   delta: number | null;
 }
 
+/** Was sich an einem gespeicherten Match ändert, wenn alle Maps neu gelesen werden. */
+export type MatchMapsUpdate = Pick<MatchResult, 'result' | 'map' | 'score' | 'kills' | 'deaths' | 'assists' | 'kd' | 'adr' | 'hsPercent' | 'mvps' | 'matchMvp' | 'scoreboard' | 'rating' | 'mapCount' | 'maps'>;
+
 export type MatchDetails = Omit<MatchResult, 'avatar' | 'avatarFrame' | 'eloBefore' | 'eloAfter' | 'eloChange' | 'eloEstimated' | 'level'>;
 
 export interface StatsSource {
@@ -129,6 +154,8 @@ export interface StatsSource {
   fetchMatchMvp?(matchId: string, playerId: string): Promise<boolean | null>;
   /** Scoreboard eines Matches (eigenes Team zuerst); null = nicht ermittelbar. Für ältere gespeicherte Matches. */
   fetchScoreboard?(matchId: string, playerId: string): Promise<ScoreboardTeam[] | null>;
+  /** Alle Maps eines Matches neu gelesen (Ergebnis, Stats, Scoreboards); null = nicht ermittelbar. Für ältere Matches, von denen nur die erste Map gespeichert ist. */
+  fetchMatchMaps?(matchId: string, playerId: string): Promise<MatchMapsUpdate | null>;
 }
 
 /**

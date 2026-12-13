@@ -271,6 +271,13 @@ body > main { flex: 1; height: auto; min-height: 0; }
 li.open .chev { transform: rotate(225deg) translate(-2px, -2px); }
 .runs .detail { padding: 4px 16px 18px; }
 .runs .sub { margin: 14px 0 8px; font: 500 11px/1.2 var(--f-mono); color: var(--muted); letter-spacing: .08em; text-transform: uppercase; }
+/* Matches mit mehreren Maps (Best-of-3): alle Maps zusammen oder eine einzelne */
+.map-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.map-tab { display: inline-flex; align-items: baseline; gap: 8px; padding: 8px 12px; font: 600 13px/1 var(--f-body); letter-spacing: 0; text-transform: none; color: var(--muted); }
+.map-tab[aria-pressed='true'] { color: var(--text); border-color: var(--accent); }
+.map-tab .score { font: 600 12px/1 var(--f-mono); }
+.map-tab .score.W { color: var(--up); }
+.map-tab .score.L { color: var(--danger); }
 .match-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; margin: 0; background: var(--border); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
 .match-stats div { background: var(--panel); padding: 10px 14px; display: grid; gap: 6px; }
 .match-stats dt { font: 500 11px/1.2 var(--f-mono); color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
