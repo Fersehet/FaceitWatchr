@@ -396,7 +396,8 @@ export class Tracker extends EventEmitter {
         ...this.state.season,
         eloChange: first ? player.elo - first.elo : null,
         trackedSince: first?.takenAt ?? null,
-        trackedMatches: played.length,
+        // Spiele wie in Session und Season: jede Map eines Best-of-3 einzeln
+        trackedMatches: played.flatMap(singleMaps).length,
         // Gleiche K/D wie im Overlay; nur ohne Season-Wert die eigene Rechnung
         kd: this.state.season.kd ?? (played.length ? Math.round((kills / Math.max(1, deaths)) * 100) / 100 : null),
         bestMap: best ? best[0] : null,
