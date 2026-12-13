@@ -324,6 +324,8 @@ export class Tracker extends EventEmitter {
       // Nach den Placements zeigt Faceit die neue Elo: die Änderung auf die 10 Matches verteilen (kein neuer Season-Reset)
       // Solange Placements offen sind, ist ein Elo-Sprung ihre Auflösung, kein neuer Reset
       if (!this.settlePlacements(player) && !this.placementsOpen() && !nearKnownStart()) this.detectSeasonReset(previous, player, newRanked);
+      // Vor den Kästen: räumt Elo-Werte von Placements weg, solange Faceit die Elo versteckt
+      this.state.calibration = this.calibration(player.playerId);
       this.state.recentMatches = await this.recentMatches(player);
       this.useNewestElo(player);
       this.state.player = player;
@@ -389,7 +391,7 @@ export class Tracker extends EventEmitter {
     // Ein Best-of-3 bekommt einen Punkt pro Map (wie die Kästen „Letzte Matches“)
     for (const m of this.storage.listMatches(player.playerId, count).flatMap(gamesOf).slice(0, count)) {
       const ranked = isRanked(m);
-      const hidden = !!m.placement && m.eloChange === null;
+      const hidden = (!!m.placement || !!m.eloHidden) && m.eloChange === null;
       const change = ranked && !hidden ? (m.eloChange ?? (m.result === 'W' ? typical : -typical)) : 0;
       points.unshift({ matchId: m.matchId, finishedAt: m.finishedAt, result: m.result, map: m.map, elo, change, estimated: ranked && !hidden && (m.eloChange === null || !!m.eloEstimated), ranked });
       elo -= change;
@@ -572,14 +574,17 @@ export class Tracker extends EventEmitter {
   }
 
   /** Elo-Änderung eines Matches von Hand setzen (Betrag; Vorzeichen kommt vom Ergebnis). null = wieder schätzen. */
-  async setMatchElo(matchId: string, amount: number | null) {
+  /** amount: Betrag, null = wieder schätzen, '-' = keine Elo zeigen (–) */
+  async setMatchElo(matchId: string, amount: number | null | '-') {
     const player = this.state.player;
     if (!player) throw new Error('Noch kein Spieler geladen');
     const match = this.storage.listMatches(player.playerId, 50).find((m) => m.matchId === matchId);
     if (!match) throw new Error('Match nicht gefunden');
-    match.eloChange = amount === null ? null : match.result === 'W' ? Math.abs(amount) : -Math.abs(amount);
+    match.eloChange = amount === null || amount === '-' ? null : match.result === 'W' ? Math.abs(amount) : -Math.abs(amount);
+    match.eloHidden = amount === '-' || undefined;
+    match.eloManual = typeof amount === 'number' || undefined;
     // Wer bei einem Match ohne Elo einen Wert einträgt, korrigiert die Erkennung: dann zählt es als Match mit Elo
-    if (amount) match.ranked = true;
+    if (typeof amount === 'number' && amount) match.ranked = true;
     match.eloEstimated = false;
     this.storage.saveMatch(match);
     this.state.recentMatches = await this.recentMatches(player);
@@ -707,7 +712,7 @@ export class Tracker extends EventEmitter {
     const count = Math.max(player.recentResults.length, 5);
     const stored = this.storage.listMatches(player.playerId, count);
     // Placements ohne Elo bleiben versteckt, bis die Elo nach dem zehnten verteilt wird
-    const missing = stored.filter((m) => isRanked(m) && m.eloChange === null && !m.placement);
+    const missing = stored.filter((m) => isRanked(m) && m.eloChange === null && !m.placement && !m.eloHidden);
     const key = missing.map((m) => m.matchId).join();
     const due = key !== this.eloLookup.key || Date.now() - this.eloLookup.at > ELO_RETRY_MS;
     if (missing.length && this.source.fetchEloHistory && due) {
@@ -742,12 +747,12 @@ export class Tracker extends EventEmitter {
     // Matches ohne Elo (z. B. vor dem ersten Start gespielt) bekommen einen Schätzwert
     const typical = this.typicalElo(player.playerId);
     await this.fillMatchMvp(stored);
-    const recent: RecentMatch[] = games.slice(0, count).map(({ matchId, result, eloChange, eloEstimated, matchMvp, ranked, map, finishedAt, placement }) => ({
+    const recent: RecentMatch[] = games.slice(0, count).map(({ matchId, result, eloChange, eloEstimated, matchMvp, ranked, map, finishedAt, placement, eloHidden }) => ({
       matchId,
       result,
       // Placement-Match, solange Faceit die Elo versteckt: keine Zahl (–), nicht geschätzt
-      eloChange: ranked === false ? 0 : placement && eloChange === null ? null : (eloChange ?? (result === 'W' ? typical : -typical)),
-      estimated: ranked !== false && !(placement && eloChange === null) && (eloChange === null || !!eloEstimated),
+      eloChange: ranked === false ? 0 : (placement || eloHidden) && eloChange === null ? null : (eloChange ?? (result === 'W' ? typical : -typical)),
+      estimated: ranked !== false && !((placement || eloHidden) && eloChange === null) && (eloChange === null || !!eloEstimated),
       mvp: !!matchMvp,
       ranked: ranked !== false,
       map,
@@ -869,7 +874,7 @@ export class Tracker extends EventEmitter {
     }
     const typical = this.typicalElo(player.playerId);
     for (const m of later) {
-      if (m.eloBefore !== before && m.eloChange !== null) continue;
+      if ((m.eloBefore !== before && m.eloChange !== null) || m.eloHidden || m.eloManual) continue;
       m.eloChange = m.result === 'W' ? typical : -typical;
       m.eloEstimated = true;
       if (this.storage.hasMatch(m.matchId)) this.storage.saveMatch(m);
@@ -921,6 +926,13 @@ export class Tracker extends EventEmitter {
       .filter(isRanked)
       .sort((a, b) => a.finishedAt.localeCompare(b.finishedAt))
       .slice(0, PLACEMENTS);
+    // Solange Faceit die Elo versteckt, hat kein Placement eine Elo (z. B. vorher aus Faceits Elo-Verlauf übernommen)
+    for (const m of ranked) {
+      // Von Hand eingetragene Werte bleiben
+      if ((m.placement && m.eloChange === null) || m.eloManual) continue;
+      Object.assign(m, { placement: true, eloChange: null, eloEstimated: false, eloBefore: null, eloAfter: null });
+      this.storage.saveMatch(m);
+    }
     const wins = ranked.filter((m) => m.result === 'W').length;
     return { wins, losses: ranked.length - wins };
   }

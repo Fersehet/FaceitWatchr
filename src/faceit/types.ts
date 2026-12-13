@@ -53,6 +53,10 @@ export interface MatchResult {
   matchMvp?: boolean;
   /** Eines der 10 Placement-Matches zu Season-Beginn: Faceit versteckt die Elo, ihre Änderung wird erst danach verteilt */
   placement?: boolean;
+  /** Elo-Änderung im Editor auf „–“ gesetzt: keine Zahl zeigen und nicht schätzen */
+  eloHidden?: boolean;
+  /** Elo-Änderung im Editor von Hand eingetragen */
+  eloManual?: boolean;
   /** Elo-Werte sind nur beim neuesten Match eines Abrufs bekannt, sonst null. */
   eloBefore: number | null;
   eloAfter: number | null;

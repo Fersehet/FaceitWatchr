@@ -293,8 +293,11 @@ function renderRecentElo() {
     const date = m.finishedAt ? new Date(m.finishedAt).toLocaleString(locale(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
     const info = Object.assign(document.createElement('span'), { className: 'info' });
     setText(info, (l) => [mapBox ? t('mapNo', { n: m.matchId.split('#')[1] }, l) : '', m.map.split(',').map((one) => one.trim().replace(/^de_/, '')).join(' · '), date, m.ranked === false ? t('noElo', null, l) : ''].filter(Boolean).join(' · ') + (m.mvp ? ' 👑' : ''));
-    const amount = m.eloChange == null ? '' : String(Math.abs(m.eloChange));
-    const field = Object.assign(document.createElement('input'), { type: 'number', min: 0, max: 100, step: 1 });
+    // Keine Zahl und nicht geschätzt = Elo versteckt (Placement oder von Hand auf „-“ gesetzt)
+    const amount = m.eloChange == null ? (m.estimated ? '' : '-') : String(Math.abs(m.eloChange));
+    // Text statt Zahl, damit auch „-“ (keine Elo) eingetragen werden kann
+    const field = Object.assign(document.createElement('input'), { type: 'text', inputMode: 'numeric', maxLength: 3, autocomplete: 'off' });
+    field.setAttribute('aria-label', t('recentEloField'));
     if (mapBox) {
       Object.assign(field, { value: amount, disabled: true, title: t('noElo') });
       li.append(res, info, field);
@@ -307,7 +310,14 @@ function renderRecentElo() {
       field.classList.add('estimated');
     } else field.value = amount;
     field.addEventListener('change', async () => {
-      state = await api('PUT', `/api/matches/${encodeURIComponent(m.matchId)}/elo`, { elo: field.value === '' ? null : Number(field.value) });
+      const v = field.value.trim();
+      // leer = schätzen, „-“ = keine Elo, sonst 0 bis 100
+      const elo = v === '' ? null : v === '-' || v === '–' ? '-' : /^\d{1,3}$/.test(v) && Number(v) <= 100 ? Number(v) : undefined;
+      if (elo === undefined) {
+        field.value = m.estimated ? '' : amount;
+        return;
+      }
+      state = await api('PUT', `/api/matches/${encodeURIComponent(m.matchId)}/elo`, { elo });
       field.blur();
       renderStatus();
       drawPreview();
