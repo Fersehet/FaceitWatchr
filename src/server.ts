@@ -198,8 +198,9 @@ app.post('/api/refresh', async (_req, res) => {
 
 app.put('/api/matches/:id/elo', async (req, res) => {
   const raw = req.body?.elo;
-  const amount = raw === null || raw === '' || raw === undefined ? null : Number(raw);
-  if (amount !== null && (!Number.isInteger(amount) || amount < 0 || amount > 100)) return void res.status(400).json({ error: 'Ungültige Elo' });
+  // '-' (oder –) = keine Elo zeigen, leer = schätzen, sonst der Betrag
+  const amount = raw === '-' || raw === '–' ? '-' : raw === null || raw === '' || raw === undefined ? null : Number(raw);
+  if (typeof amount === 'number' && (!Number.isInteger(amount) || amount < 0 || amount > 100)) return void res.status(400).json({ error: 'Ungültige Elo' });
   try {
     await tracker.setMatchElo(req.params.id, amount);
     res.json(tracker.state);
