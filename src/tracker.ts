@@ -130,6 +130,26 @@ const BACKFILL_PAUSE_MS = 5 * 60_000;
 /** So oft ohne Scoreboard von Faceit, dann wird das Match nicht mehr nachgeladen */
 const BACKFILL_MAX_MISSES = 3;
 
+/**
+ * Ein Match als Spiele für „Letzte Matches“: ein Best-of-3 wird zu einer Box pro Map (neueste zuerst),
+ * jede mit dem Ergebnis der Map und der Krone, wenn man auf dieser Map die meisten Kills hatte. Die ID bekommt
+ * die Map-Nummer angehängt, damit jede Box ihre eigene bleibt. Ligen haben keine Elo, die Änderung ist 0.
+ */
+function gamesOf(m: MatchResult): MatchResult[] {
+  if (!m.maps || m.maps.length < 2) return [m];
+  return m.maps
+    .map((one, i) => {
+      const kills = one.scoreboard?.flatMap((t) => t.players) ?? [];
+      const mine = kills.find((p) => p.playerId === m.playerId);
+      return {
+        ...m, matchId: `${m.matchId}#${i + 1}`, result: one.result, map: one.map,
+        matchMvp: mine ? kills.every((p) => p.kills <= mine.kills) : false,
+        eloChange: m.ranked === false ? 0 : m.eloChange,
+      };
+    })
+    .reverse();
+}
+
 /** Die Maps eines Matches als einzelne Spiele: ein Best-of-3 sind 2 oder 3, jedes andere Match eins */
 function singleMaps(m: MatchResult): Pick<MatchResult, 'result' | 'kills' | 'deaths' | 'hsPercent' | 'adr'>[] {
   return m.maps && m.maps.length > 1 ? m.maps : [m];
@@ -673,7 +693,9 @@ export class Tracker extends EventEmitter {
       }
     }
 
-    const results = stored.map((m) => m.result).join('');
+    // Ein Best-of-3 bekommt eine Box pro Map (2:0 = zwei, 2:1 = drei), neueste Map zuerst
+    const games = stored.flatMap(gamesOf);
+    const results = games.map((m) => m.result).join('');
     const faceit = player.recentResults.join('');
     const reversed = [...player.recentResults].reverse().join('');
     if (results.length === faceit.length && faceit !== reversed) {
@@ -683,7 +705,7 @@ export class Tracker extends EventEmitter {
     // Matches ohne Elo (z. B. vor dem ersten Start gespielt) bekommen einen Schätzwert
     const typical = this.typicalElo(player.playerId);
     await this.fillMatchMvp(stored);
-    const recent: RecentMatch[] = stored.map(({ matchId, result, eloChange, eloEstimated, matchMvp, ranked, map, finishedAt }) => ({
+    const recent: RecentMatch[] = games.slice(0, count).map(({ matchId, result, eloChange, eloEstimated, matchMvp, ranked, map, finishedAt }) => ({
       matchId,
       result,
       eloChange: ranked === false ? 0 : (eloChange ?? (result === 'W' ? typical : -typical)),
