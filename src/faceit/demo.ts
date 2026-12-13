@@ -111,7 +111,8 @@ export class DemoSource implements StatsSource {
     const m = this.played[0];
     // Ligen spielen Best-of-3: drei Maps (oder zwei bei 2:0), über denselben Weg zusammengerechnet wie echte Faceit-Daten
     if (!ranked) {
-      const bo3 = matchFromStats(demoSeriesStats(id, m.playerId, m.nickname, won, maps), m.playerId, won);
+      const end = Date.now() / 1000;
+      const bo3 = matchFromStats(demoSeriesStats(id, m.playerId, m.nickname, won, maps), m.playerId, won, { start: end - 3 * 50 * 60, end });
       if (bo3) {
         const { nickname: _, ...series } = bo3;
         Object.assign(m, series);

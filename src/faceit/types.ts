@@ -85,6 +85,8 @@ export interface MatchMap {
   mvps: number | null;
   rating: number | null;
   scoreboard?: ScoreboardTeam[];
+  /** Ende dieser Map. Faceit nennt nur Start und Ende der ganzen Serie: geschätzt nach den gespielten Runden, bei der letzten Map = Ende der Serie */
+  finishedAt?: string;
 }
 
 /** Ein Spieler im Scoreboard eines Matches. */
@@ -124,6 +126,8 @@ export interface RecentMatch {
   ranked: boolean;
   map: string;
   finishedAt: string;
+  /** finishedAt ist geschätzt (eine Map aus einem Best-of-3, außer der letzten) */
+  timeEstimated?: boolean;
 }
 
 /** Elo-Stand direkt nach einem Match. */

@@ -157,7 +157,7 @@ export class FaceitClient implements StatsSource {
         continue;
       }
       this.statsFailed.delete(m.match_id);
-      const details = matchFromStats(stats, playerId, ownWonSeries(m, playerId));
+      const details = matchFromStats(stats, playerId, ownWonSeries(m, playerId), { start: num(m.started_at), end: num(m.finished_at) });
       if (!details) continue;
       results.push({
         matchId: m.match_id,
@@ -185,7 +185,7 @@ export class FaceitClient implements StatsSource {
     const stats = await this.get<any>(`/matches/${matchId}/stats`);
     // Gewinner der Serie aus den Match-Details (entscheidet z. B. ein 1:1 im Best-of-2); ohne sie zählen die gewonnenen Maps
     const match = await this.get<any>(`/matches/${matchId}`).catch(() => null);
-    const details = matchFromStats(stats, playerId, ownWonSeries(match, playerId));
+    const details = matchFromStats(stats, playerId, ownWonSeries(match, playerId), { start: num(match?.started_at), end: num(match?.finished_at) });
     if (!details) return null;
     const { nickname: _, ...update } = details;
     return update;
@@ -344,7 +344,7 @@ function playerOf(t: PlayerTotals): ScoreboardPlayer {
  * (Teampunkte = gewonnene Maps), und jede Map steht zusätzlich in `maps`.
  * `seriesWon`: Ergebnis aus der Match-Historie, falls bekannt (entscheidet z. B. ein 1:1 im Best-of-2).
  */
-export function matchFromStats(stats: any, playerId: string, seriesWon: boolean | null): (MatchMapsUpdate & { nickname: string }) | null {
+export function matchFromStats(stats: any, playerId: string, seriesWon: boolean | null, times: { start: number | null; end: number | null } = { start: null, end: null }): (MatchMapsUpdate & { nickname: string }) | null {
   const rounds: any[] = (stats.rounds ?? []).filter((r: any) => (r.teams ?? []).some((t: any) => (t.players ?? []).some((p: any) => p.player_id === playerId)));
   if (!rounds.length) return null;
   const maps = rounds.map((round) => {
@@ -417,8 +417,28 @@ export function matchFromStats(stats: any, playerId: string, seriesWon: boolean 
     scoreboard,
     rating: me.rating,
     mapCount: maps.length,
-    maps: maps.map((m) => m.map),
+    maps: withMapTimes(maps.map((m) => m.map), maps.map((m) => m.round), times),
   };
+}
+
+/**
+ * Wann jede Map zu Ende war. Faceit nennt nur Start und Ende der Serie (Sekunden seit 1970): die Zeit dazwischen wird
+ * nach den gespielten Runden aufgeteilt, die letzte Map endet mit der Serie. Ohne Startzeit bleibt das Feld leer.
+ */
+function withMapTimes(maps: MatchMap[], rounds: any[], times: { start: number | null; end: number | null }): MatchMap[] {
+  const { start, end } = times;
+  if (start === null || end === null || end <= start) return maps;
+  const played = rounds.map((round) => {
+    const score = String(round.round_stats?.Score ?? '').split('/').map((x) => Number.parseInt(x.trim(), 10));
+    return num(round.round_stats?.Rounds) ?? (score.length === 2 && score.every((x) => x >= 0) ? score[0] + score[1] : 24);
+  });
+  const total = played.reduce((a, b) => a + b, 0) || 1;
+  let done = 0;
+  return maps.map((map, i) => {
+    done += played[i];
+    const at = i === maps.length - 1 ? end : start + ((end - start) * done) / total;
+    return { ...map, finishedAt: new Date(Math.round(at) * 1000).toISOString() };
+  });
 }
 
 /** Wer die Serie gewonnen hat, aus der Match-Historie (results.winner = faction1/faction2); null = unbekannt. */

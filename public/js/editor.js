@@ -290,7 +290,8 @@ function renderRecentElo() {
     const mapBox = m.matchId.includes('#');
     const li = document.createElement('li');
     const res = Object.assign(document.createElement('span'), { className: `res ${m.result}`, textContent: m.result });
-    const date = m.finishedAt ? new Date(m.finishedAt).toLocaleString(locale(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+    // ~ = geschätzte Zeit (Map aus einem Best-of-3; Faceit nennt nur Start und Ende der Serie)
+    const date = m.finishedAt ? (m.timeEstimated ? '~' : '') + new Date(m.finishedAt).toLocaleString(locale(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
     const info = Object.assign(document.createElement('span'), { className: 'info' });
     setText(info, (l) => [mapBox ? t('mapNo', { n: m.matchId.split('#')[1] }, l) : '', m.map.split(',').map((one) => one.trim().replace(/^de_/, '')).join(' · '), date, m.ranked === false ? t('noElo', null, l) : ''].filter(Boolean).join(' · ') + (m.mvp ? ' 👑' : ''));
     const amount = m.eloChange == null ? '' : String(Math.abs(m.eloChange));

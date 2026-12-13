@@ -135,7 +135,7 @@ const BACKFILL_MAX_MISSES = 3;
  * jede mit dem Ergebnis der Map und der Krone, wenn man auf dieser Map die meisten Kills hatte. Die ID bekommt
  * die Map-Nummer angehängt, damit jede Box ihre eigene bleibt. Ligen haben keine Elo, die Änderung ist 0.
  */
-function gamesOf(m: MatchResult): MatchResult[] {
+function gamesOf(m: MatchResult): (MatchResult & { timeEstimated?: boolean })[] {
   if (!m.maps || m.maps.length < 2) return [m];
   return m.maps
     .map((one, i) => {
@@ -143,6 +143,8 @@ function gamesOf(m: MatchResult): MatchResult[] {
       const mine = kills.find((p) => p.playerId === m.playerId);
       return {
         ...m, matchId: `${m.matchId}#${i + 1}`, result: one.result, map: one.map,
+        // Ende der Map (geschätzt außer bei der letzten); ohne Zeit pro Map die der Serie
+        finishedAt: one.finishedAt ?? m.finishedAt, timeEstimated: !!one.finishedAt && i < m.maps!.length - 1,
         matchMvp: mine ? kills.every((p) => p.kills <= mine.kills) : false,
         eloChange: m.ranked === false ? 0 : m.eloChange,
       };
@@ -157,7 +159,8 @@ function singleMaps(m: MatchResult): Pick<MatchResult, 'result' | 'kills' | 'dea
 
 /** Match ohne Elo (Liga, Turnier, Hub), gespeichert bevor alle Maps gelesen wurden: kann ein Best-of-3 sein, von dem nur Map 1 da ist */
 function needsMaps(m: MatchResult): boolean {
-  return m.ranked === false && m.mapCount === undefined;
+  // Auch Best-of-3, die vor den Zeiten pro Map gespeichert wurden
+  return (m.ranked === false && m.mapCount === undefined) || (!!m.maps && m.maps.length > 1 && !m.maps[0].finishedAt);
 }
 
 /** Rating des eigenen Spielers aus dem Scoreboard am Match merken, damit die Match-Liste es ohne Scoreboard zeigt */
@@ -591,6 +594,9 @@ export class Tracker extends EventEmitter {
       if (update) Object.assign(fresh, update);
       fresh.scoreboard = teams;
       this.storage.saveMatch(withRating(fresh));
+      // Fehlt danach noch etwas (z. B. Faceit nennt keine Startzeit für die Zeiten pro Map): als Fehlversuch zählen,
+      // damit nicht endlos nachgefragt wird (nach 10 Minuten wieder, im Hintergrund höchstens dreimal)
+      if (needsMaps(fresh)) this.boardMisses.set(matchId, { at: Date.now(), count: (miss?.count ?? 0) + 1 });
       return teams;
     })();
     this.boardLoads.set(matchId, load);
@@ -708,7 +714,7 @@ export class Tracker extends EventEmitter {
     // Matches ohne Elo (z. B. vor dem ersten Start gespielt) bekommen einen Schätzwert
     const typical = this.typicalElo(player.playerId);
     await this.fillMatchMvp(stored);
-    const recent: RecentMatch[] = games.slice(0, count).map(({ matchId, result, eloChange, eloEstimated, matchMvp, ranked, map, finishedAt }) => ({
+    const recent: RecentMatch[] = games.slice(0, count).map(({ matchId, result, eloChange, eloEstimated, matchMvp, ranked, map, finishedAt, timeEstimated }) => ({
       matchId,
       result,
       eloChange: ranked === false ? 0 : (eloChange ?? (result === 'W' ? typical : -typical)),
@@ -717,6 +723,7 @@ export class Tracker extends EventEmitter {
       ranked: ranked !== false,
       map,
       finishedAt,
+      ...(timeEstimated ? { timeEstimated } : {}),
     }));
     // Noch nicht genug gespeicherte Matches (z. B. Demo-Modus): Rest ohne Elo aus Faceits Ergebnissen auffüllen
     const faceitNewestFirst = this.newestFirst ? player.recentResults : [...player.recentResults].reverse();
