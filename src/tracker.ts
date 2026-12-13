@@ -130,12 +130,12 @@ const BACKFILL_PAUSE_MS = 5 * 60_000;
 /** So oft ohne Scoreboard von Faceit, dann wird das Match nicht mehr nachgeladen */
 const BACKFILL_MAX_MISSES = 3;
 
-/** Rating des eigenen Spielers aus dem Scoreboard am Match merken, damit die Match-Liste es ohne Scoreboard zeigt */
 /** Match ohne Elo (Liga, Turnier, Hub), gespeichert bevor alle Maps gelesen wurden: kann ein Best-of-3 sein, von dem nur Map 1 da ist */
 function needsMaps(m: MatchResult): boolean {
   return m.ranked === false && m.mapCount === undefined;
 }
 
+/** Rating des eigenen Spielers aus dem Scoreboard am Match merken, damit die Match-Liste es ohne Scoreboard zeigt */
 function withRating(m: MatchResult): MatchResult {
   m.rating = m.scoreboard?.flatMap((t) => t.players).find((p) => p.playerId === m.playerId)?.rating ?? m.rating ?? null;
   return m;
@@ -540,7 +540,7 @@ export class Tracker extends EventEmitter {
     }
     const miss = this.boardMisses.get(matchId);
     // Ohne Erfolg erst nach 10 Minuten wieder bei Faceit fragen
-    if (miss && Date.now() - miss.at < 10 * 60_000) return null;
+    if (miss && Date.now() - miss.at < 10 * 60_000) return match.scoreboard?.length ? match.scoreboard : null;
     // Gleiches Match wird schon abgefragt (Hintergrund und Klick gleichzeitig): auf dieselbe Antwort warten
     const running = this.boardLoads.get(matchId);
     if (running) return running;

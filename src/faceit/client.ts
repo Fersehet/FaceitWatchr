@@ -183,7 +183,9 @@ export class FaceitClient implements StatsSource {
 
   async fetchMatchMaps(matchId: string, playerId: string): Promise<MatchMapsUpdate | null> {
     const stats = await this.get<any>(`/matches/${matchId}/stats`);
-    const details = matchFromStats(stats, playerId, null);
+    // Gewinner der Serie aus den Match-Details (entscheidet z. B. ein 1:1 im Best-of-2); ohne sie zählen die gewonnenen Maps
+    const match = await this.get<any>(`/matches/${matchId}`).catch(() => null);
+    const details = matchFromStats(stats, playerId, ownWonSeries(match, playerId));
     if (!details) return null;
     const { nickname: _, ...update } = details;
     return update;
@@ -307,7 +309,8 @@ function totalsOf(p: any, rounds: number | null): PlayerTotals {
     headshots: hs ?? ((num(s['Headshots %']) ?? 0) * kills) / 100, hsKills: kills,
     mvps: num(s['MVPs']),
     adrSum: adr !== null && rounds ? adr * rounds : 0, adrRounds: adr !== null && rounds ? rounds : 0,
-    rounds: rounds ?? 0,
+    // Fehlt sie auf einer Map, wird die Summe NaN und das Rating über alle Maps null (sonst wäre es zu hoch)
+    rounds: rounds ?? Number.NaN,
     multi: [num(s['Double Kills']) ?? 0, num(s['Triple Kills']) ?? 0, num(s['Quadro Kills']) ?? 0, num(s['Penta Kills']) ?? 0],
   };
 }
@@ -341,7 +344,7 @@ function playerOf(t: PlayerTotals): ScoreboardPlayer {
  * (Teampunkte = gewonnene Maps), und jede Map steht zusätzlich in `maps`.
  * `seriesWon`: Ergebnis aus der Match-Historie, falls bekannt (entscheidet z. B. ein 1:1 im Best-of-2).
  */
-export function matchFromStats(stats: any, playerId: string, seriesWon: boolean | null): (Omit<MatchMapsUpdate, never> & { nickname: string }) | null {
+export function matchFromStats(stats: any, playerId: string, seriesWon: boolean | null): (MatchMapsUpdate & { nickname: string }) | null {
   const rounds: any[] = (stats.rounds ?? []).filter((r: any) => (r.teams ?? []).some((t: any) => (t.players ?? []).some((p: any) => p.player_id === playerId)));
   if (!rounds.length) return null;
   const maps = rounds.map((round) => {
@@ -365,14 +368,17 @@ export function matchFromStats(stats: any, playerId: string, seriesWon: boolean 
   if (maps.length === 1) {
     const { map, players, nickname } = maps[0];
     const { scoreboard, rating, ...rest } = map;
-    return { nickname, ...rest, matchMvp: isTopFragger(players, playerId), scoreboard, rating, mapCount: 1, maps: undefined };
+    // Liefert Faceit nur eine Map einer Serie (z. B. Aufgabe), gilt trotzdem das Ergebnis der Serie
+    return { nickname, ...rest, result: seriesWon === null ? rest.result : seriesWon ? 'W' : 'L', matchMvp: isTopFragger(players, playerId), scoreboard, rating, mapCount: 1, maps: undefined };
   }
 
   // Mehrere Maps: jeden Spieler über alle Maps zusammenzählen, Teams über ihre Spieler zuordnen
   const sides = new Map<string, { name: string; ids: Set<string>; mapsWon: number; totals: Map<string, PlayerTotals> }>();
   const ownKey = (id: string) => [...sides.entries()].find(([, side]) => side.ids.has(id))?.[0];
   for (const { round } of maps) {
-    const roundCount = num(round.round_stats?.Rounds);
+    // Fehlt die Rundenzahl, aus dem Endstand der Map (z. B. "13 / 9")
+    const fromScore = String(round.round_stats?.Score ?? '').split('/').map((x) => Number.parseInt(x.trim(), 10));
+    const roundCount = num(round.round_stats?.Rounds) ?? (fromScore.length === 2 && fromScore.every((x) => x >= 0) ? fromScore[0] + fromScore[1] : null);
     for (const t of round.teams ?? []) {
       const ids = (t.players ?? []).map((p: any) => String(p.player_id ?? ''));
       const key = ids.map(ownKey).find(Boolean) ?? String(t.team_id ?? sides.size);
@@ -419,7 +425,8 @@ export function matchFromStats(stats: any, playerId: string, seriesWon: boolean 
 function ownWonSeries(m: any, playerId: string): boolean | null {
   const winner = m?.results?.winner;
   if (!winner) return null;
-  const faction = Object.entries(m.teams ?? {}).find(([, t]: [string, any]) => (t?.players ?? []).some((p: any) => p.player_id === playerId))?.[0];
+  // Historie: teams.factionX.players, Match-Details: teams.factionX.roster
+  const faction = Object.entries(m.teams ?? {}).find(([, t]: [string, any]) => [...(t?.players ?? []), ...(t?.roster ?? [])].some((p: any) => p.player_id === playerId))?.[0];
   return faction ? faction === winner : null;
 }
 

@@ -204,7 +204,6 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(
 const teamName = (name) => String(name).replace(/^team_/, '');
 // HLTV-Rating 1.0: grün ab 1,10, rot unter 0,90
 const ratingClass = (r) => (r == null ? '' : r >= 1.1 ? 'up' : r < 0.9 ? 'down' : '');
-/** Eigenes Rating: gespeichert oder aus dem Scoreboard */
 /** Scoreboard des Matches (i = -1) oder einer Map; undefined = lädt noch, null = keins */
 function teamsOf(m, i = -1) {
   const loaded = boards.has(m.matchId) ? boards.get(m.matchId) : m.scoreboard ? { teams: m.scoreboard, maps: [] } : undefined;
@@ -212,6 +211,7 @@ function teamsOf(m, i = -1) {
   return i < 0 ? loaded.teams : loaded.maps?.[i] ?? null;
 }
 
+/** Eigenes Rating: gespeichert oder aus dem Scoreboard */
 function ownRating(m) {
   if (m.rating != null) return m.rating;
   return teamsOf(m)?.flatMap((t) => t.players).find((p) => p.playerId === m.playerId)?.rating ?? null;
