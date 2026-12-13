@@ -134,7 +134,7 @@ function renderChart() {
   points.forEach((p, i) => {
     if (!p.result) return;
     // Matches ohne Elo (Hub, Turnier) grau, sie lassen die Linie flach
-    const color = p.ranked === false ? 'var(--muted)' : p.result === 'W' ? '#46d3b0' : '#ff5500';
+    const color = p.ranked === false || p.hidden ? 'var(--muted)' : p.result === 'W' ? '#46d3b0' : '#ff5500';
     const dot = svg('circle', {
       cx: x(i), cy: y(p.elo), r: i === matches ? 5.5 : 3.5,
       fill: p.estimated ? 'var(--panel)' : color,
@@ -142,7 +142,7 @@ function renderChart() {
       class: `dot${p.estimated ? ' estimated' : ''}`,
     }, chart);
     const parts = [p.result, mapName(p.map), new Date(p.finishedAt).toLocaleString(locale(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })];
-    const note = p.ranked === false ? ` (${t('noElo')})` : p.estimated ? ` (${t('estimated')})` : '';
+    const note = p.ranked === false || p.hidden ? ` (${t('noElo')})` : p.estimated ? ` (${t('estimated')})` : '';
     svg('title', {}, dot).textContent = `${parts.filter(Boolean).join(' · ')}\n${signed(p.change)} → ${num(p.elo)} Elo${note}`;
   });
 
