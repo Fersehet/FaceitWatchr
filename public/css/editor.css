@@ -192,7 +192,7 @@ button.danger:hover { border-color: var(--danger); color: var(--danger); }
 .tabs button:hover { border-color: transparent; }
 /* Tabs nur so breit wie die sichtbare Sprache, damit sie mittig stehen (beim Sprachwechsel verrutschen sie dafür leicht) */
 .tabs fw-l { display: none; }
-html[lang='de'] .tabs fw-l[lang='de'], html[lang='en'] .tabs fw-l[lang='en'], html[lang='ru'] .tabs fw-l[lang='ru'], html[lang='fr'] .tabs fw-l[lang='fr'] { display: block; }
+html[lang='de'] .tabs fw-l[lang='de'], html[lang='en'] .tabs fw-l[lang='en'], html[lang='ru'] .tabs fw-l[lang='ru'], html[lang='fr'] .tabs fw-l[lang='fr'], html[lang='es'] .tabs fw-l[lang='es'] { display: block; }
 #overlayName { width: 140px; }
 @media (max-width: 900px) {
   header { grid-template-columns: minmax(0, 1fr) auto; padding: 10px 16px 0; row-gap: 6px; }
