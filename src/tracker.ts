@@ -246,6 +246,8 @@ export class Tracker extends EventEmitter {
     this.state.session = null;
     this.state.season = this.seasonLive = null;
     this.state.recentMatches = [];
+    this.hold = null;
+    this.freshIds = [];
     // Wartende Matches gehören zum alten Spieler und dürfen nicht die Elo des neuen bekommen
     this.pending = [];
     // Nachladen der Scoreboards für den neuen Spieler gleich neu beginnen
@@ -258,6 +260,7 @@ export class Tracker extends EventEmitter {
     this.state.seasonStart = start;
     this.storage.setSetting('seasonStart', start);
     this.state.season = this.seasonLive = null;
+    if (this.hold) this.hold.shown.season = null;
     await this.poll();
   }
 
@@ -279,6 +282,7 @@ export class Tracker extends EventEmitter {
   }
 
   resetSession() {
+    this.releaseHold();
     if (this.state.player) {
       this.saveSession(this.newSession(this.state.player));
       this.state.session = this.sessionStats(this.state.player);
@@ -291,6 +295,7 @@ export class Tracker extends EventEmitter {
    * Die Start-Elo ist die Elo vor dem ältesten Match seit dann; ohne Elo bei Faceit-Matches dient die Summe der Änderungen.
    */
   setSessionStart(startedAt: string) {
+    this.releaseHold();
     const player = this.state.player;
     if (!player) throw new Error('Noch kein Spieler geladen');
     const at = Date.parse(startedAt);
@@ -345,6 +350,9 @@ export class Tracker extends EventEmitter {
       this.holdUntilComplete(previous, player, shown);
     } catch (err) {
       this.state.error = err instanceof Error ? err.message : String(err);
+      // Abbruch mitten im Abruf: nicht halb neu, halb alt zeigen
+      const keep = this.hold?.shown ?? (this.freshIds.length ? shown : null);
+      if (keep) Object.assign(this.state, structuredClone(keep));
     }
     this.state.updatedAt = new Date().toISOString();
     this.emit('state', this.state);
@@ -357,6 +365,8 @@ export class Tracker extends EventEmitter {
   /** Season-Stats von Faceit, auch während das Overlay noch den alten Stand zeigt */
   private seasonLive: SeasonStats | null = null;
   private seasonStatIds: string[] | undefined;
+  /** Echter Stand, solange das Overlay noch den alten zeigt */
+  private live: ReturnType<Tracker['visible']> | null = null;
 
   /** Die Teile des Zustands, die das Overlay zeigt (Kopie) */
   private visible() {
@@ -369,7 +379,7 @@ export class Tracker extends EventEmitter {
    * Faceits Profil zählt das Match mit, die Season-Stats von Faceit enthalten es. Dann wird alles zusammen gezeigt.
    */
   private holdUntilComplete(previous: PlayerSnapshot | null, player: PlayerSnapshot, shown: ReturnType<Tracker['visible']>) {
-    if (previous && this.freshIds.length) {
+    if (previous && this.freshIds.length && shown.player?.playerId === player.playerId) {
       if (!this.hold) this.hold = { shown, ids: [], ranked: false, baseMatches: previous.matches, polls: 0 };
       this.hold.ids.push(...this.freshIds.map((f) => f.id));
       this.hold.ranked ||= this.freshIds.some((f) => f.ranked);
@@ -377,22 +387,37 @@ export class Tracker extends EventEmitter {
     this.freshIds = [];
     if (!this.hold) return;
     this.hold.polls += 1;
-    const start = this.state.seasonStart;
-    const inSeason = this.hold.ids.filter((id) => {
-      const m = this.storage.getMatch(id) ?? this.pending.find((p) => p.match.matchId === id)?.match;
-      return !!m && !!start && m.finishedAt.slice(0, 10) >= start;
-    });
     const ready =
       !this.pending.length &&
       // Faceits Profil (All-Time) hat das Matchmaking-Match schon mitgezählt
       (!this.hold.ranked || player.matches !== this.hold.baseMatches) &&
       // Faceits Season-Stats enthalten die neuen Matches (unbekannt = nicht warten)
-      (!this.seasonStatIds || inSeason.every((id) => this.seasonStatIds!.includes(id)));
+      !this.missingSeasonStats().length;
     if (ready || this.hold.polls >= HOLD_MAX_POLLS) {
       this.hold = null;
+      this.live = null;
       return;
     }
+    this.live = this.visible();
     Object.assign(this.state, structuredClone(this.hold.shown));
+  }
+
+  /** Neue Matchmaking-Matches dieser Season, die in Faceits Season-Stats noch fehlen (unbekannt = keine) */
+  private missingSeasonStats(): string[] {
+    const start = this.state.seasonStart;
+    if (!this.hold || !this.seasonStatIds || !start) return [];
+    return this.hold.ids.filter((id) => {
+      const m = this.storage.getMatch(id) ?? this.pending.find((p) => p.match.matchId === id)?.match;
+      return !!m && isRanked(m) && m.finishedAt.slice(0, 10) >= start && !this.seasonStatIds!.includes(id);
+    });
+  }
+
+  /** Wartendes Overlay sofort auf den echten Stand bringen (z. B. wenn im Editor etwas geändert wird) */
+  private releaseHold() {
+    if (!this.hold) return;
+    if (this.live) Object.assign(this.state, this.live);
+    this.hold = null;
+    this.live = null;
   }
 
   private sessionStats(player: PlayerSnapshot): SessionStats {
@@ -438,7 +463,8 @@ export class Tracker extends EventEmitter {
    * fehlt eine Änderung, wird sie wie bei "Letzte Matches" geschätzt.
    */
   overview(count: number): StatsOverview | null {
-    const player = this.state.player;
+    // Die Stats-Seite rechnet mit dem echten Stand, auch wenn das Overlay noch auf ein Match wartet
+    const player = this.hold ? this.live?.player ?? null : this.state.player;
     if (!player) return null;
     const typical = this.typicalElo(player.playerId);
     const points: EloChartPoint[] = [];
@@ -633,6 +659,7 @@ export class Tracker extends EventEmitter {
   /** Elo-Änderung eines Matches von Hand setzen (Betrag; Vorzeichen kommt vom Ergebnis). null = wieder schätzen. */
   /** amount: Betrag, null = wieder schätzen, '-' = keine Elo zeigen (–) */
   async setMatchElo(matchId: string, amount: number | null | '-') {
+    this.releaseHold();
     const player = this.state.player;
     if (!player) throw new Error('Noch kein Spieler geladen');
     const match = this.storage.listMatches(player.playerId, 50).find((m) => m.matchId === matchId);
@@ -1002,7 +1029,7 @@ export class Tracker extends EventEmitter {
     }
     const at = `${player.matches}:${this.storage.listMatches(player.playerId, 1)[0]?.matchId ?? ''}`;
     // Wartet ein neues Match noch auf Faceits Season-Stats: bei jedem Abruf nachsehen
-    const waiting = !!this.hold && !!this.seasonStatIds && this.hold.ids.some((id) => !this.seasonStatIds!.includes(id));
+    const waiting = this.missingSeasonStats().length > 0;
     if (this.seasonLive?.start === start && this.seasonMatchesAt === at && !waiting) {
       this.state.season = this.seasonLive;
       return;
