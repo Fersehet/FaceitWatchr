@@ -520,7 +520,9 @@ export class Tracker extends EventEmitter {
       p.polls += 1;
       if (p.match.placement) {
         // Placement: Elo bleibt versteckt; zählen, sobald Faceits Profil das Match mitzählt
-        if (player.matches === p.matchesBefore && p.polls < ELO_WAIT_POLLS) continue;
+        // Zeigt Faceit schon die neue Elo (Freigabe nach dem zehnten), hat Faceit das Match sicher
+        const revealed = player.elo !== Number(this.storage.getSetting('placementEloBefore'));
+        if (player.matches === p.matchesBefore && !revealed && p.polls < ELO_WAIT_POLLS) continue;
         this.pending = this.pending.filter((x) => x !== p);
         this.publish(p.match, true);
         continue;
@@ -867,6 +869,8 @@ export class Tracker extends EventEmitter {
    * 10 Matches verteilt (Siege bringen gleich viel, wie Niederlagen kosten; geschätzt). Einmal pro Season.
    */
   private settlePlacements(player: PlayerSnapshot): boolean {
+    // Ein Placement wartet noch darauf, dass Faceit es mitzählt: erst verteilen, wenn alle zehn da sind
+    if (this.pending.some((p) => p.match.placement)) return false;
     const resetAt = this.storage.getSetting('seasonResetAt');
     if (!resetAt || this.storage.getSetting('placementsSettled') === resetAt) return false;
     const ranked = this.sessionMatches(player.playerId, resetAt, 5000)
@@ -892,7 +896,7 @@ export class Tracker extends EventEmitter {
     for (const p of this.pending) {
       if (p.match.placement || placements.some((x) => x.matchId === p.match.matchId)) continue;
       p.match.eloBefore = player.elo;
-      later.push(p.match);
+      later.push(...p.batch, p.match);
     }
     const typical = this.typicalElo(player.playerId);
     for (const m of later) {
