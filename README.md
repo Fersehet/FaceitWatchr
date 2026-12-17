@@ -37,7 +37,7 @@ Faceit's all-time stats often come one update after the game. The overlay then s
 
 ![Statistics view with Elo history, season, levels and the saved matches with one match opened](docs/screenshots/stats.png)
 
-The overlay and editor screenshots and the animation use the stats of donk (Faceit donk666, as of Oct 25, 2026), played back in demo mode. The statistics screenshot shows the sample data of demo mode. The editor is available in English, German, Russian and French.
+The overlay and editor screenshots and the animation use the stats of donk (Faceit donk666, as of Oct 25, 2026), played back in demo mode. The statistics screenshot shows the sample data of demo mode. The editor is available in English, German, Russian, French and Spanish.
 
 ## Requirements
 
