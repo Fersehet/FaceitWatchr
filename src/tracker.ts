@@ -375,7 +375,7 @@ export class Tracker extends EventEmitter {
   private sessionMatches(playerId: string, since: string, limit = 200, withPending = false): MatchResult[] {
     // Ein Match, das noch auf seine Elo wartet, zählt erst mit, wenn es veröffentlicht ist: so ändern sich Bilanz, Elo,
     // „Elo heute“ und die letzten Matches im selben Moment
-    const pending = withPending ? this.pending.map((p) => p.match) : [];
+    const pending = withPending ? this.pending.flatMap((p) => [...p.batch, p.match]) : [];
     return [...this.storage.listMatches(playerId, limit), ...pending].filter((m) => m.finishedAt >= since);
   }
 
@@ -453,7 +453,11 @@ export class Tracker extends EventEmitter {
   }
 
   /** Neue Matches, deren Elo-Änderung Faceit noch nicht geliefert hat. */
-  private pending: { match: MatchResult; polls: number; batch: MatchResult[] }[] = [];
+  /**
+   * Neue Matches, die noch nicht zählen: Bilanz (Siege/Niederlagen heute, Placements) und Boxen ändern sich erst
+   * zusammen mit der Elo. Bei Placements versteckt Faceit die Elo; dort zählt das Match, sobald Faceits Profil es mitzählt.
+   */
+  private pending: { match: MatchResult; polls: number; batch: MatchResult[]; matchesBefore?: number }[] = [];
 
   /**
    * Erkennt neue Matches, speichert sie und meldet sie per "match"-Event (Editor, Overlay).
@@ -465,7 +469,8 @@ export class Tracker extends EventEmitter {
     let newRanked = 0;
     try {
       // Bei jedem Abruf nachsehen: Matches ohne Elo (Hubs, Turniere, …) ändern weder Elo noch sicher die Match-Zahl
-      const isKnown = (id: string) => this.storage.hasMatch(id) || this.pending.some((p) => p.match.matchId === id);
+      const isKnown = (id: string) =>
+        this.storage.hasMatch(id) || this.pending.some((p) => p.match.matchId === id || p.batch.some((m) => m.matchId === id));
       const fresh = (await this.source.fetchRecentMatches(player.playerId, 5, isKnown)).reverse();
       const newestRanked = fresh.filter(isRanked).at(-1);
       const batch: MatchResult[] = [];
@@ -477,21 +482,26 @@ export class Tracker extends EventEmitter {
         if (isRanked(d) && this.isPlacement(player.playerId, d.finishedAt, player.elo)) {
           // Placement: Faceit versteckt die Elo, warten bringt nichts. Sofort zeigen, die Elo kommt nach dem zehnten
           match.placement = true;
-          this.publish(match, !!previous);
+          if (previous) this.pending.push({ match, polls: 0, batch: [], matchesBefore: previous.matches });
+          else this.publish(match, false);
         } else if (!isRanked(d)) {
           // Ohne Elo steht die Änderung sofort fest: 0
           match.eloChange = 0;
           this.publish(match, !!previous);
-        } else if (!previous || d !== newestRanked) {
-          // Erster Start oder ältere von mehreren neuen Matches: Elo wird später gemeinsam geschätzt
-          if (previous) batch.push(match);
-          this.publish(match, !!previous);
+        } else if (!previous) {
+          // Erster Start: Elo wird später geschätzt
+          this.publish(match, false);
+        } else if (d !== newestRanked) {
+          // Ältere von mehreren neuen Matches: zählen erst zusammen mit dem neuesten, wenn dessen Elo da ist
+          batch.push(match);
         } else {
           // Bei mehreren neuen Matches gilt die Elo vor dem ältesten davon
           match.eloBefore = batch.length ? previous.elo : (this.eloBefore(player.playerId, match.finishedAt) ?? previous.elo);
           this.pending.push({ match, polls: 0, batch });
         }
       }
+      // Das neueste war ein Placement: die älteren nicht ewig zurückhalten
+      if (batch.length && !this.pending.some((p) => p.batch === batch)) batch.forEach((m) => this.publish(m, true));
     } catch (err) {
       newRanked = -1;
       console.error('Match-Details konnten nicht geladen werden:', err instanceof Error ? err.message : err);
@@ -507,14 +517,22 @@ export class Tracker extends EventEmitter {
         player.elo = fromHistory.elo;
         player.level = levelForElo(fromHistory.elo);
       }
-      const known = p.match.eloBefore !== null && player.elo !== p.match.eloBefore;
       p.polls += 1;
+      if (p.match.placement) {
+        // Placement: Elo bleibt versteckt; zählen, sobald Faceits Profil das Match mitzählt
+        // Zeigt Faceit schon die neue Elo (Freigabe nach dem zehnten), hat Faceit das Match sicher
+        const revealed = player.elo !== Number(this.storage.getSetting('placementEloBefore'));
+        if (player.matches === p.matchesBefore && !revealed && p.polls < ELO_WAIT_POLLS) continue;
+        this.pending = this.pending.filter((x) => x !== p);
+        this.publish(p.match, true);
+        continue;
+      }
+      const known = p.match.eloBefore !== null && player.elo !== p.match.eloBefore;
       if (!known && p.polls < ELO_WAIT_POLLS) continue;
       if (known && p.batch.length) {
         // Mehrere Matches zwischen zwei Abrufen: Gesamtänderung auf die Matches aufteilen (geschätzt)
         p.match.eloAfter = player.elo;
         this.splitElo([...p.batch, p.match], player.elo - p.match.eloBefore!, player.playerId);
-        p.batch.forEach((m) => this.storage.saveMatch(m));
       } else if (known) {
         p.match.eloAfter = player.elo;
         p.match.eloChange = player.elo - p.match.eloBefore!;
@@ -523,6 +541,8 @@ export class Tracker extends EventEmitter {
       }
       p.match.level = player.level;
       this.pending = this.pending.filter((x) => x !== p);
+      // Ältere Matches desselben Abrufs zuerst, damit die Reihenfolge stimmt
+      p.batch.forEach((m) => this.publish(m, true));
       this.publish(p.match, true);
     }
     return newRanked;
@@ -839,7 +859,8 @@ export class Tracker extends EventEmitter {
     if (!resetAt || finishedAt < resetAt || !this.placementsOpen()) return false;
     // Zeigt Faceit schon eine andere Elo als vor dem Reset, sind die Placements vorbei
     if (elo !== Number(this.storage.getSetting('placementEloBefore'))) return false;
-    const before = this.sessionMatches(playerId, resetAt, 5000).filter((m) => isRanked(m) && m.finishedAt < finishedAt);
+    // Wartende Placements zählen mit, sonst würde das elfte Match noch als Placement gelten
+    const before = this.sessionMatches(playerId, resetAt, 5000, true).filter((m) => isRanked(m) && m.finishedAt < finishedAt);
     return before.length < PLACEMENTS;
   }
 
@@ -848,6 +869,8 @@ export class Tracker extends EventEmitter {
    * 10 Matches verteilt (Siege bringen gleich viel, wie Niederlagen kosten; geschätzt). Einmal pro Season.
    */
   private settlePlacements(player: PlayerSnapshot): boolean {
+    // Ein Placement wartet noch darauf, dass Faceit es mitzählt: erst verteilen, wenn alle zehn da sind
+    if (this.pending.some((p) => p.match.placement)) return false;
     const resetAt = this.storage.getSetting('seasonResetAt');
     if (!resetAt || this.storage.getSetting('placementsSettled') === resetAt) return false;
     const ranked = this.sessionMatches(player.playerId, resetAt, 5000)
@@ -871,9 +894,9 @@ export class Tracker extends EventEmitter {
       .filter((m) => isRanked(m) && !placements.some((p) => p.matchId === m.matchId));
     // Noch wartende Matches danach (Freigabe kam zusammen mit ihnen): geschätzt, und nicht mehr auf die Elo warten
     for (const p of this.pending) {
-      if (placements.some((x) => x.matchId === p.match.matchId)) continue;
+      if (p.match.placement || placements.some((x) => x.matchId === p.match.matchId)) continue;
       p.match.eloBefore = player.elo;
-      later.push(p.match);
+      later.push(...p.batch, p.match);
     }
     const typical = this.typicalElo(player.playerId);
     for (const m of later) {
