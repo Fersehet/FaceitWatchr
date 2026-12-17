@@ -27,6 +27,8 @@ export interface MatchRecord {
   kd: number | null;
   hsPercent: number | null;
   adr: number | null;
+  /** IDs der Matches, zu denen Faceit schon Stats geliefert hat (fehlt = unbekannt) */
+  statIds?: string[];
 }
 
 /** Ein abgeschlossenes Match aus Sicht des getrackten Spielers. Wird gespeichert und an Editor und Overlay verteilt. */

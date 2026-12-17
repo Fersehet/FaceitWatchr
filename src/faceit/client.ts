@@ -100,7 +100,7 @@ export class FaceitClient implements StatsSource {
       matches += games.maps - 1;
       wins += games.wins - (wonSeries.get(id) ? 1 : 0);
     }
-    return { matches, wins, ...stats };
+    return { matches, wins, ...stats, statIds: [...perMatch.keys()] };
   }
 
   /**
